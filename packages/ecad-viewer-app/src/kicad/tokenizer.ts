@@ -112,7 +112,7 @@ export function* tokenize(input: string) {
                 state = State.string;
                 start_idx = i;
                 continue;
-            } else if (c === "-" || c == "+" || is_digit(c)) {
+            } else if (c === "-" || c == "+" || c === "." || is_digit(c)) {
                 state = State.number;
                 start_idx = i;
                 continue;
