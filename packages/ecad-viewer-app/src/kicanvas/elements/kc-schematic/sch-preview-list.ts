@@ -7,10 +7,30 @@
 import { css, html } from "../../../base/web-components";
 import { KCUIElement } from "../../../kc-ui";
 import { KicadSch } from "../../../kicad/schematic";
-import { TabMenuVisibleChangeEvent } from "../../../viewers/base/events";
 import type { SchematicViewer } from "../../../viewers/schematic/viewer";
 import type { Project } from "../../project";
+import {
+    build_schematic_hierarchy,
+    type HierarchyNode,
+} from "../../schematic_hierarchy";
 import { SchPreviewElement } from "./sch-preview";
+
+/**
+ * 把层次树按先序压平成列表。Preview 只展示根图纸及其层次里实际用到的
+ * 图纸，未被引用的 .kicad_sch（同一工程的旧版本、其它工程副本等）不列出，
+ * 与 Hierarchy 视图保持一致。
+ */
+function flatten_hierarchy(nodes: HierarchyNode[]): HierarchyNode[] {
+    const result: HierarchyNode[] = [];
+    const collect = (list: HierarchyNode[]) => {
+        for (const node of list) {
+            result.push(node);
+            collect(node.children);
+        }
+    };
+    collect(nodes);
+    return result;
+}
 
 export class SchPreviewListElement extends KCUIElement {
     static override styles = [
@@ -85,26 +105,18 @@ export class SchPreviewListElement extends KCUIElement {
         const vertical_layout = html`<div
             class="vertical-layout"></div>` as HTMLElement;
 
-        // for (const sch of this.#project.sch_in_order()) {
-        //     if (!(sch instanceof KicadSch)) continue;
-        //     const viewer = new SchPreviewElement(sch);
-        //     this.#viewers.push(viewer);
-        //     viewer.addEventListener("click", (e) => {
-        //         this.dispatchEvent(new TabMenuVisibleChangeEvent(true));
-        //         this.#sch_viewer.load(sch);
-        //     });
-
-        for (const page of this.#project.pages) {
-            const sch = page.document;
+        for (const node of flatten_hierarchy(
+            build_schematic_hierarchy(this.#project),
+        )) {
+            const sch = node.page?.document;
             if (!(sch instanceof KicadSch)) continue;
 
-            const label = page.name || sch.filename;
+            const label = node.name || sch.filename;
 
-            const viewer = new SchPreviewElement(sch, label, page.sheet_path);
+            const viewer = new SchPreviewElement(sch, label, node.sheet_path);
             this.#viewers.push(viewer);
             viewer.addEventListener("click", () => {
-                this.dispatchEvent(new TabMenuVisibleChangeEvent(true));
-                this.#sch_viewer.load(sch, page.sheet_path);
+                this.#sch_viewer.load(sch, node.sheet_path);
             });
 
             vertical_layout.appendChild(viewer);

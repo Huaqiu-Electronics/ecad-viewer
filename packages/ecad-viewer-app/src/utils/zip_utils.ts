@@ -10,7 +10,10 @@ export class ZipUtils {
             const zipEntry = zipContent.files[filename];
             if (zipEntry && !zipEntry.dir) {
                 const blob = await zipEntry.async("blob");
-                files.push(new File([blob], filename));
+                // Windows 打包的 zip 条目用反斜杠分隔，而 KiCad 文件里的
+                // Sheetfile 等引用使用正斜杠，统一成正斜杠才能匹配上。
+                const name = filename.replaceAll("\\", "/");
+                files.push(new File([blob], name));
             }
         }
 

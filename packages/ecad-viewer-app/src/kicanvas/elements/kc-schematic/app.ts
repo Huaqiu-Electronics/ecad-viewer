@@ -18,7 +18,7 @@ import type { KCErcInspectorElement } from "./erc-inspector";
 import { KicadSch } from "../../../kicad";
 import { SchematicSheet } from "../../../kicad/schematic";
 import { AssertType, Project } from "../../project";
-import { SchPreviewListElement } from "./sch-preview-list";
+import { SchSheetNavElement } from "./sheet-nav";
 import "./selection-pop-menu";
 import {
     ComponentERCResultEvent,
@@ -53,8 +53,7 @@ export class KCSchematicAppElement extends KCViewerAppElement<KCSchematicViewerE
     }
 
     protected override make_fitter_menu(): HTMLElement {
-        const preview = new SchPreviewListElement();
-        return preview;
+        return new SchSheetNavElement();
     }
 
     get sch_viewer() {

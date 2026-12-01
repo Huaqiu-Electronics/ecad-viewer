@@ -700,10 +700,27 @@ function parseGroup(expr: Parseable): B.I_Group {
 export class BoardParser {
     public parse(text: string): B.I_KicadPCB {
         const expr = listify(text); // Tokenize and listify here
-        // Need to handle if listify returns a list of expressions or a single root expression.
-        // Typically kicad_pcb is the single root.
-        const root =
-            expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
+        // A valid board file is exactly one root expression. More than one
+        // top-level expression means the sexpr is unbalanced (typically a
+        // missing "(" or an extra ")"), which otherwise surfaces as a very
+        // confusing "must start with kicad_pcb" error.
+        if (expr.length !== 1 || !Array.isArray(expr[0])) {
+            const describe = (e: unknown) =>
+                Array.isArray(e)
+                    ? `(${String(e[0]).slice(0, 40)} ...)`
+                    : JSON.stringify(e)?.slice(0, 40);
+            const details = expr
+                .slice(0, 4)
+                .map((e, i) => `[${i}] ${describe(e)}`)
+                .join(" ");
+            throw new Error(
+                `Invalid PCB file: expected a single top-level (kicad_pcb ...) ` +
+                    `expression, but found ${expr.length} top-level expressions ` +
+                    `(${text.length} chars). First expressions: ${details}. ` +
+                    `The file is likely unbalanced (a missing "(" or an extra ")").`,
+            );
+        }
+        const root = expr[0] as List;
 
         return parse_expr(
             root,

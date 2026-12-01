@@ -667,8 +667,27 @@ export {
 export class SchematicParser {
     public parse(text: string): S.I_KicadSch {
         const expr = listify(text);
-        const root =
-            expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
+        // A valid schematic file is exactly one root expression. More than one
+        // top-level expression means the sexpr is unbalanced (typically a
+        // missing "(" or an extra ")"), which otherwise surfaces as a very
+        // confusing "must start with kicad_sch" error.
+        if (expr.length !== 1 || !Array.isArray(expr[0])) {
+            const describe = (e: unknown) =>
+                Array.isArray(e)
+                    ? `(${String(e[0]).slice(0, 40)} ...)`
+                    : JSON.stringify(e)?.slice(0, 40);
+            const details = expr
+                .slice(0, 4)
+                .map((e, i) => `[${i}] ${describe(e)}`)
+                .join(" ");
+            throw new Error(
+                `Invalid schematic file: expected a single top-level (kicad_sch ...) ` +
+                    `expression, but found ${expr.length} top-level expressions ` +
+                    `(${text.length} chars). First expressions: ${details}. ` +
+                    `The file is likely unbalanced (a missing "(" or an extra ")").`,
+            );
+        }
+        const root = expr[0] as List;
 
         return parse_expr(
             root,

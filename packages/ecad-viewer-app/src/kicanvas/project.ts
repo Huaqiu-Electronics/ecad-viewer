@@ -189,7 +189,9 @@ export class Project extends EventTarget implements IDisposable {
         }
 
         for (const blob of sources.blobs) {
-            if (blob.filename.startsWith(".")) continue;
+            // 文件名可能是相对路径，隐藏目录/文件（含 macOS 的 ._xxx 副本）都要跳过
+            if (blob.filename.split("/").some((part) => part.startsWith(".")))
+                continue;
             if (blob.filename === root_sch_file_name) continue;
 
             if (blob.filename.endsWith(KICAD_PCB_EXT)) {
@@ -332,13 +334,21 @@ export class Project extends EventTarget implements IDisposable {
 
         let pod;
 
-        if (blob.filename.endsWith(KICAD_PCB_EXT)) {
-            pod = await this._pool.run((worker) =>
-                worker.parse_board(Comlink.transfer(buffer, [buffer])),
-            );
-        } else {
-            pod = await this._pool.run((worker) =>
-                worker.parse_schematic(Comlink.transfer(buffer, [buffer])),
+        try {
+            if (blob.filename.endsWith(KICAD_PCB_EXT)) {
+                pod = await this._pool.run((worker) =>
+                    worker.parse_board(Comlink.transfer(buffer, [buffer])),
+                );
+            } else {
+                pod = await this._pool.run((worker) =>
+                    worker.parse_schematic(Comlink.transfer(buffer, [buffer])),
+                );
+            }
+        } catch (err) {
+            // 带上文件名，否则只知道哪个文件解析失败却不知道是哪一个。
+            throw new Error(
+                `${filename}: ${err instanceof Error ? err.message : String(err)}`,
+                { cause: err },
             );
         }
 
@@ -505,9 +515,9 @@ export class Project extends EventTarget implements IDisposable {
             paths_to_schematics.set(`/${schematic.uuid}`, schematic);
 
             for (const sheet of schematic.sheets) {
-                const sheet_sch = this._files_by_name.get(
-                    sheet.sheetfile ?? "",
-                ) as KicadSch;
+                // 文件键可能带目录（zip 里的相对路径），Sheetfile 也可能带
+                // 目录，用 file_by_name 做精确 + 后缀匹配，否则层次会被判空。
+                const sheet_sch = this.file_by_name(sheet.sheetfile ?? "");
 
                 if (!sheet_sch) {
                     continue;
@@ -587,9 +597,13 @@ export class Project extends EventTarget implements IDisposable {
         }
 
         // Add any "orphan" sheets to the list of pages now that we've added all
-        // the hierarchical ones.
+        // the hierarchical ones. Sheetfile 里可能没带 zip 内的目录前缀，先解析
+        // 成真实的文件名再比较，否则层次子图会被重复当成孤立图纸列出来。
         const seen_schematic_files = new Set(
-            map(this._pages_by_path.values(), (p) => p.filename),
+            map(
+                this._pages_by_path.values(),
+                (p) => this.file_by_name(p.filename)?.filename ?? p.filename,
+            ),
         );
 
         for (const schematic of this.schematics()) {

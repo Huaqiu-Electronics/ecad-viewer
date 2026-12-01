@@ -615,9 +615,8 @@ export class ECadViewer extends KCUIElement implements InputContainer {
             let idx = -1;
             results.forEach(({ name, content }) => {
                 idx = idx + 1;
-                const names = name.split("/");
-                name = names[names.length - 1]!;
-
+                // 保留相对路径：KiCad 文件里的 Sheetfile 等引用带目录
+                //（如 sch/Debugger.kicad_sch），只留文件名会导致匹配不上。
                 if (is_kicad(name)) {
                     blobs.push({ filename: name, content });
                 } else if (is_3d_model(name)) {
