@@ -415,7 +415,9 @@ class PropertyPainter extends SchematicItemPainter {
     }
 
     paint(layer: ViewLayer, p: schematic_items.Property) {
-        if (p.effects.hide ) {
+        // KiCad 10 起字段的隐藏标记写在 property 层级 (hide yes)，旧版本写在
+        // effects 里，两处都要判断，否则隐藏的 Value 等字段会被画出来。
+        if (p.hide || p.effects.hide) {
             return;
         }
 

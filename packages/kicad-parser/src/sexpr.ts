@@ -248,6 +248,18 @@ export const P = {
 
 export type Parseable = string | List;
 
+/**
+ * 生成用于日志的短预览。绝不能直接字符串化整个表达式：
+ * 大文件（几十 MB）会让 WARN 日志变成 O(n²) 的字符串拼接而卡死。
+ */
+function preview(value: unknown): string {
+    if (Array.isArray(value)) {
+        return `(${String(value[0]).slice(0, 40)} ...)`;
+    }
+    const text = String(value);
+    return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
 function as_array<T>(v: T | T[]): T[] {
     if (Array.isArray(v)) {
         return v;
@@ -287,8 +299,21 @@ export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
         const first = (expr as any).at(0) as string;
 
         if (!acceptable_start_strings.includes(first)) {
+            // `first` is a nested list when the caller's root expression is
+            // wrong (e.g. the file is unbalanced), so print a compact, typed
+            // description instead of stringifying a possibly huge subtree.
+            const found = is_string(first)
+                ? JSON.stringify(first)
+                : `<list starting with ${JSON.stringify(first?.[0])}>`;
+            const preview = Array.isArray(expr)
+                ? expr
+                      .slice(0, 12)
+                      .map((v) => (is_string(v) || is_number(v) ? v : "<list>"))
+                      .join(" ")
+                : JSON.stringify(expr).slice(0, 200);
             throw new Error(
-                `Expression must start with ${start_def.name} found ${first} in ${expr}`,
+                `Expression must start with ${start_def.name} but found ${found}. ` +
+                    `Expression starts with: ${preview}`,
             );
         }
 
@@ -309,7 +334,7 @@ export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
             def = defs_map.get(n);
             if (!def) {
                 log.warn(
-                    `no def for bare element ${element} at position ${n} in expression ${expr}`,
+                    `no def for bare element ${preview(element)} at position ${n}`,
                 );
                 continue;
             }
@@ -321,9 +346,7 @@ export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
         }
 
         if (!def) {
-            log.warn(
-                `No def found for element ${element} in expression ${expr}`,
-            );
+            log.warn(`No def found for element ${preview(element)}`);
             continue;
         }
 
