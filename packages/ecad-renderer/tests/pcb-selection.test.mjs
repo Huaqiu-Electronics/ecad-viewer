@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const packageDir = fileURLToPath(new URL("../", import.meta.url));
+const { outputFiles } = await build({
+    stdin: {
+        contents: `
+            export { BoardParser } from "@huaqiu/kicad-sexpr-parser";
+            export { BBox, Camera2, Vec2 } from "../ecad-viewer-app/src/base/math";
+            export { NullRenderer } from "../ecad-viewer-app/src/graphics/null-renderer";
+            export { KicadPCB } from "../ecad-viewer-app/src/kicad/board";
+            export { default as themes } from "../ecad-viewer-app/src/kicanvas/themes";
+            export { LayerSet } from "../ecad-viewer-app/src/viewers/board/layers";
+            export { BoardPainter } from "../ecad-viewer-app/src/viewers/board/painter";
+            export { PcbSelection } from "./src/pcb-selection";
+        `,
+        resolveDir: packageDir,
+    },
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    loader: { ".glsl": "text", ".css": "text", ".svg": "text", ".kicad_wks": "text", ".js": "ts" },
+    alias: { "kicad-parser": "@huaqiu/kicad-sexpr-parser" },
+    write: false,
+});
+const { BoardParser, Camera2, Vec2, NullRenderer, KicadPCB, themes, LayerSet, BoardPainter, PcbSelection } =
+    await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+
+const source = `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (footprint "Example:Connector" (layer "F.Cu") (at 40 40 90) (uuid "fp-1")
+        (fp_text reference "J1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.1))))
+        (pad "1" smd rect (at -6 0 90) (size 2 2) (layers "F.Cu"))
+        (pad "2" smd rect (at 6 0 90) (size 2 2) (layers "F.Cu"))
+        (pad "3" smd circle (at 0 0) (size 2 2) (layers "B.Cu"))))`;
+
+function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(40, 40), 4)) {
+    const original = new BoardParser().parse(boardSource);
+    const board = new KicadPCB("fixture.kicad_pcb", new BoardParser().parse(boardSource));
+    const theme = themes.default.board;
+    const layers = new LayerSet(board, theme);
+    let nextFrame = 0;
+    const frames = new Map();
+    const host = Object.assign(new EventTarget(), {
+        requestAnimationFrame(callback) {
+            const id = ++nextFrame;
+            frames.set(id, callback);
+            return id;
+        },
+        cancelAnimationFrame: (id) => frames.delete(id),
+    });
+    const frame = (time) => {
+        for (const [id, callback] of [...frames]) {
+            if (frames.delete(id)) {
+                callback(time);
+            }
+        }
+    };
+    const canvas = Object.assign(new EventTarget(), {
+        clientWidth: camera.viewport_size.x,
+        clientHeight: camera.viewport_size.y,
+        ownerDocument: {
+            defaultView: host,
+            createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, remove() {}, getContext: () => null }),
+        },
+        after() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0 }),
+        hasPointerCapture: () => true,
+        setPointerCapture() {},
+        releasePointerCapture() {},
+    });
+    const operations = [];
+    const viewer = { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} };
+    const painter = new BoardPainter(new NullRenderer(), layers, theme);
+    const selection = new PcbSelection(viewer, board, original, painter, {
+        onCommit: (operation) => operations.push(operation),
+    }, true);
+    const drag = (start, end, modifiers = {}) => {
+        for (const [target, name, point] of [[canvas, "pointerdown", start], [host, "pointermove", end], [host, "pointerup", end]]) {
+            const screen = camera.world_to_screen(new Vec2(...point));
+            const event = Object.assign(new Event(name), {
+                isPrimary: true,
+                button: 0,
+                pointerId: 1,
+                shiftKey: false,
+                ...modifiers,
+                clientX: screen.x,
+                clientY: screen.y,
+            });
+            target.dispatchEvent(event);
+        }
+        return operations.at(-1).items.map((item) => item.reference);
+    };
+    const pointer = (name, x, y) => {
+        const target = name === "pointerdown" ? canvas : host;
+        target.dispatchEvent(Object.assign(new Event(name), {
+            clientX: x, clientY: y, isPrimary: true, button: 0, pointerId: 1, shiftKey: false,
+        }));
+    };
+    const escape = () => host.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+    const click = (point, modifiers = {}) => {
+        const screen = camera.world_to_screen(new Vec2(...point));
+        selection.click({ button: 0, clientX: screen.x, clientY: screen.y, ...modifiers });
+        return operations.at(-1);
+    };
+    return { layers, drag, click, selection, pointer, escape, frame, operations };
+}
+
+test("right-to-left chooses a translated, rotated connector only where visible pad shapes touch the box", () => {
+    const { layers, drag, selection } = mountHarness();
+    try {
+        layers.by_name("B.Cu").visible = false;
+        assert.deepEqual(drag([40.75, 39.5], [39.25, 40.5]), []);
+        assert.deepEqual(drag([40.75, 33.4], [39.25, 34.6]), ["J1"]);
+        assert.deepEqual(drag([40.75, 39.5], [39.25, 40.5]), []);
+
+        layers.by_name("B.Cu").visible = true;
+        assert.deepEqual(drag([40.75, 39.5], [39.25, 40.5]), ["J1"]);
+        assert.deepEqual(drag([44, 40.8], [40.8, 41.3]), []);
+        assert.deepEqual(drag([44, 39.5], [41, 40.5]), ["J1"]);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("left-to-right must enclose the full footprint when only one of its layers is visible", () => {
+    const { layers, drag, selection } = mountHarness();
+    try {
+        layers.by_name("F.Cu").visible = false;
+        assert.deepEqual(drag([38.5, 38.5], [41.5, 41.5]), []);
+        assert.deepEqual(drag([38, 32], [42, 48]), ["J1"]);
+
+        layers.by_name("B.Cu").visible = false;
+        assert.deepEqual(drag([38, 32], [42, 48]), []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("edge pan keeps the starting board point and selects newly revealed footprints", () => {
+    const board = `(kicad_pcb (version 20240108) (generator pcbnew)
+        (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+        (footprint "Test" (layer "F.Cu") (uuid "initial") (at 120 70)
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu")))
+        (footprint "Test" (layer "F.Cu") (uuid "revealed") (at 250 70)
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu"))))`;
+    const camera = new Camera2(new Vec2(200, 120), new Vec2(100, 60), 1);
+    const { selection, pointer, escape, frame, operations } = mountHarness(board, camera);
+    try {
+        pointer("pointerdown", 90, 50);
+        pointer("pointermove", 197, 90);
+        for (let step = 0; step < 24; step++) {
+            frame(step * 16);
+        }
+        assert.ok(camera.center.x > 155);
+        pointer("pointerup", 197, 90);
+        assert.deepEqual(operations.at(-1)?.items.map((item) => item.id), ["initial", "revealed"]);
+        const releasedAt = camera.center.x;
+        frame(800);
+        assert.equal(camera.center.x, releasedAt);
+
+        pointer("pointerdown", 90, 50);
+        pointer("pointermove", 197, 90);
+        frame(1000);
+        frame(1016);
+        escape();
+        const cancelledAt = camera.center.x;
+        frame(1032);
+        pointer("pointerup", 197, 90);
+        assert.equal(camera.center.x, cancelledAt);
+        assert.equal(operations.length, 1);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("left-to-right ignores user-layer annotation drawings on a sided footprint", () => {
+    const board = `(kicad_pcb (version 20240108) (generator pcbnew)
+        (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "Dwgs.User" user))
+        (footprint "Test" (layer "F.Cu") (uuid "with-annotation") (at 40 40)
+            (fp_text reference "J1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.1))))
+            (fp_line (start 10 -2) (end 20 -2) (stroke (width 0.2) (type solid)) (layer "Dwgs.User"))
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu"))))`;
+    const { drag, selection } = mountHarness(board);
+    try {
+        assert.deepEqual(drag([38.5, 38.5], [41.5, 41.5]), ["J1"]);
+        assert.deepEqual(drag([35, 35], [40.75, 45]), []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+
+test("box filters select tracks, a footprint pad and a via as independent objects", () => {
+    const board = `(kicad_pcb (version 20240108) (generator pcbnew)
+        (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (31 "B.Cu" signal))
+        (footprint "Example:Connector" (layer "F.Cu") (at 40 40 90) (uuid "fp-1")
+            (fp_text reference "J1" (at 0 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.1))))
+            (pad "1" smd rect (at 0 4 90) (size 2 2) (layers "F.Cu") (uuid "pad-1")))
+        (segment (start 45 38) (end 48 38) (width 0.6) (layer "In1.Cu") (net 0) (uuid "track-1"))
+        (arc (start 45 47) (mid 46.5 48.5) (end 48 47) (width 0.6) (layer "In1.Cu") (net 0) (uuid "arc-1"))
+        (via (at 46 42) (size 1.2) (drill 0.5) (layers "F.Cu" "B.Cu") (net 0) (uuid "via-1")))`;
+    const { layers, drag, click, selection, operations } = mountHarness(board);
+    const items = () => operations.at(-1).items;
+    try {
+        drag([34, 34], [50, 50]);
+        assert.deepEqual(items().map(item => item.kind), ["pcb-footprint"]);
+
+        selection.setBoxSelectionKinds(["pcb-track", "pcb-pad", "pcb-via"]);
+        drag([34, 34], [50, 50]);
+        assert.deepEqual(items().map(item => item.kind).sort(), ["pcb-pad", "pcb-track", "pcb-track", "pcb-via"]);
+        const pad = items().find(item => item.kind === "pcb-pad");
+        assert.equal(pad.reference, "J1");
+        assert.equal(pad.footprintId, "fp-1");
+        assert.equal(pad.id, "fp-1/pad-1");
+        assert.equal(pad.data.number, "1");
+        assert.equal(selection.readItem(pad), pad);
+        const padStart = [44.7, 39.3];
+        const padEnd = [43.3, 40.7];
+        drag(padStart, padEnd);
+        assert.deepEqual(items(), [pad]);
+        drag([46.5, 37.5], [45.5, 38.5]);
+        assert.deepEqual(items().map(item => item.id), ["track-1"]);
+        drag([47.1, 47.6], [45.9, 49.1]);
+        assert.deepEqual(items().map(item => item.id), ["arc-1"]);
+        drag([46.5, 41.5], [45.5, 42.5]);
+        assert.deepEqual(items().map(item => item.id), ["via-1"]);
+
+        assert.deepEqual(click([44, 40]).items, [pad]);
+        assert.deepEqual(click([46, 42]).items.map(item => item.id), ["via-1"]);
+        assert.deepEqual(click([46.5, 48.5]).items.map(item => item.id), ["arc-1"]);
+        selection.setBoxSelectionKinds(["pcb-track"]);
+        const clicked = click([46, 38]);
+        assert.equal(clicked.mode, "replace");
+        assert.deepEqual(clicked.items.map(item => item.id), ["track-1"]);
+        assert.deepEqual(click([46.5, 47.05]).items, []);
+        assert.deepEqual(click([46, 38], { ctrlKey: true, shiftKey: true }), {
+            mode: "remove", items: [{ kind: "pcb-track", id: "track-1" }],
+        });
+        drag([46.5, 37.5], [45.5, 38.5], { ctrlKey: true, shiftKey: true });
+        assert.deepEqual(operations.at(-1), {
+            mode: "remove", items: [{ kind: "pcb-track", id: "track-1" }],
+        });
+        layers.by_name("In1.Cu").visible = false;
+        assert.deepEqual(click([46, 38]).items, []);
+        selection.setBoxSelectionKinds(["pcb-track", "pcb-pad", "pcb-via"]);
+        drag([46.5, 37.5], [45.5, 38.5]);
+        assert.deepEqual(items(), []);
+        drag([34, 34], [50, 50]);
+        assert.deepEqual(items().map(item => item.kind).sort(), ["pcb-pad", "pcb-via"]);
+    } finally {
+        selection.dispose();
+    }
+});

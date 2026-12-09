@@ -19,7 +19,11 @@ import {
 } from "../../kicad/board_bbox_visitor";
 import type { KCBoardLayersPanelElement } from "../../kicanvas/elements/kc-board/layers-panel";
 import { DocumentViewer } from "../base/document-viewer";
-import { CommentClickEvent, KiCanvasFitterMenuEvent, KiCanvasSelectEvent } from "../base/events";
+import {
+    CommentClickEvent,
+    KiCanvasFitterMenuEvent,
+    KiCanvasSelectEvent,
+} from "../base/events";
 import type { VisibilityType } from "../base/view-layers";
 import { ViewerType } from "../base/viewer";
 import { LayerNames, LayerSet, ViewLayer } from "./layers";
@@ -35,7 +39,7 @@ export class BoardViewer extends DocumentViewer<
     LayerSet,
     BoardTheme
 > {
-    #should_restore_visibility = false;
+    #visibility_before_net_highlight: Map<string, VisibilityType> | undefined;
     #zones_visibility = new Map<string, VisibilityType>();
     #layer_visibility_ctrl: KCBoardLayersPanelElement;
 
@@ -43,11 +47,15 @@ export class BoardViewer extends DocumentViewer<
         this.#layer_visibility_ctrl = ctr;
     }
     public highlight_net(num: number | null) {
-        this.#layer_visibility_ctrl.clear_highlight();
+        this.#layer_visibility_ctrl?.clear_highlight();
         if (this.painter.paint_net(this.board, num, this.layer_visibility)) {
-            this.#should_restore_visibility = false;
             if (num) {
-                this.#should_restore_visibility = true;
+                this.#visibility_before_net_highlight ??= new Map(
+                    Array.from(this.layers.in_ui_order(), (layer) => [
+                        layer.name,
+                        layer.visibility,
+                    ]),
+                );
                 for (const layer of this.layers.in_ui_order()) {
                     layer.visible = false;
                 }
@@ -67,12 +75,14 @@ export class BoardViewer extends DocumentViewer<
         }
     }
     protected override on_document_clicked(): void {
-        if (this.#should_restore_visibility) {
-            const visibilities = this.layer_visibility;
+        if (this.#visibility_before_net_highlight) {
+            const visibilities = this.#visibility_before_net_highlight;
             for (const layer of this.layers.in_ui_order()) {
-                layer.visible = visibilities.get(layer.name)!;
+                layer.visible =
+                    visibilities.get(layer.name) ?? layer.visibility;
             }
-            this.#should_restore_visibility = false;
+            this.#visibility_before_net_highlight = undefined;
+            this.painter.filter_net = null;
             this.painter.clear_interactive();
             this.draw();
         }
@@ -172,13 +182,25 @@ export class BoardViewer extends DocumentViewer<
     }
 
     get layer_visibility() {
-        return this.#layer_visibility_ctrl?.visibilities ?? null;
+        return (
+            this.#layer_visibility_ctrl?.visibilities ??
+            new Map(
+                Array.from(this.layers.in_ui_order(), (layer) => {
+                    const visibility =
+                        this.#visibility_before_net_highlight?.get(layer.name);
+                    return [
+                        layer.name,
+                        typeof visibility === "function"
+                            ? visibility()
+                            : (visibility ?? layer.visible),
+                    ];
+                }),
+            )
+        );
     }
 
     find_items_under_pos(pos: Vec2) {
         const items: BoardInteractiveItem[] = [];
-
-        if (!this.#layer_visibility_ctrl) return items;
 
         const visible_layers: Set<string> = new Set();
         for (const [k, v] of this.layer_visibility)
@@ -351,8 +373,6 @@ export class BoardViewer extends DocumentViewer<
     }
 
     findInteractive(pos: Vec2) {
-        if (!this.#layer_visibility_ctrl) return null;
-
         const visible_layers: Set<string> = new Set();
         for (const [k, v] of this.layer_visibility)
             if (v) visible_layers.add(k);

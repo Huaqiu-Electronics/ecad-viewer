@@ -6,12 +6,74 @@ export type Footprint = boardProto.I_Footprint;
 export type Schematic = schematicProto.I_KicadSch;
 export type Symbol = schematicProto.I_LibSymbol;
 
+export interface RoutingPoint { readonly x: number; readonly y: number; }
+export interface RoutingSnapshot {
+    readonly traces: readonly { readonly layer: string; readonly width: number; readonly points: readonly RoutingPoint[] }[];
+    readonly vias: readonly { readonly layers: readonly string[]; readonly diameter: number; readonly position: RoutingPoint }[];
+}
+export interface PcbViewState {
+    readonly center: RoutingPoint;
+    readonly zoom: number;
+    readonly rotation: number;
+    readonly layers: ReadonlyMap<string, boolean>;
+}
+export interface PcbRoutingPreview {
+    setSnapshot(snapshot: RoutingSnapshot): void;
+    captureView(): PcbViewState;
+    restoreView(state: PcbViewState): void;
+}
+export interface PcbRenderResult<TViewer = unknown> extends RenderResult<TViewer> {
+    routing: PcbRoutingPreview;
+    selection?: RendererSelection<PcbSelectionItem>;
+}
+
+export interface EntityRef<Kind extends string = string> {
+    readonly kind: Kind;
+    readonly id: string;
+}
+
+export interface SelectionItem<Kind extends string, Data> extends EntityRef<Kind> {
+    readonly data: Data;
+}
+
+export interface PcbFootprintItem extends SelectionItem<"pcb-footprint", Footprint> {
+    readonly reference: string;
+    readonly value: string;
+}
+
+
+export type PcbTrackItem = SelectionItem<"pcb-track", boardProto.I_LineSegment | boardProto.I_ArcSegment>;
+export type PcbPadItem = SelectionItem<"pcb-pad", boardProto.I_Pad> & {
+    readonly footprintId: string;
+    readonly reference: string;
+};
+export type PcbViaItem = SelectionItem<"pcb-via", boardProto.I_Via>;
+export type PcbSelectionItem = PcbFootprintItem | PcbTrackItem | PcbPadItem | PcbViaItem;
+export type PcbSelectionKind = PcbSelectionItem["kind"];
+
+export type RendererSelectionOperation<Item extends EntityRef> =
+    | { readonly mode: "replace" | "add"; readonly items: readonly Item[] }
+    | { readonly mode: "remove"; readonly items: readonly EntityRef<Item["kind"]>[] };
+
+export interface RendererSelection<Item extends EntityRef> {
+    applySelection(items: readonly EntityRef<Item["kind"]>[]): void;
+    readItem(ref: EntityRef<Item["kind"]>): Item | undefined;
+    listItems(): readonly Item[];
+    setBoxSelectionKinds(kinds: readonly Item["kind"][]): void;
+}
+
 export interface RenderOptions {
     /** Canvas to render into. A canvas is created when omitted. */
     canvas?: HTMLCanvasElement;
     /** Attach a generated canvas to this element so it receives layout dimensions. */
     container?: HTMLElement;
     interactive?: boolean;
+}
+
+export interface PcbRenderOptions extends RenderOptions {
+    selection?: {
+        onCommit(operation: RendererSelectionOperation<PcbSelectionItem>): void;
+    };
 }
 
 export interface RenderResult<TViewer = unknown> {

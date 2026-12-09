@@ -697,6 +697,96 @@ function parseGroup(expr: Parseable): B.I_Group {
     ) as unknown as B.I_Group;
 }
 
+function normalizeNamedNets(root: List): void {
+    const netCodesByName = new Map<string, number>();
+    const usedNetCodes = new Set<number>([0]);
+
+    // Reserve existing net codes before assigning codes to named nets.
+    for (const entry of root) {
+        if (
+            Array.isArray(entry) &&
+            entry[0] === "net" &&
+            typeof entry[1] === "number" &&
+            typeof entry[2] === "string"
+        ) {
+            netCodesByName.set(entry[2], entry[1]);
+            usedNetCodes.add(entry[1]);
+        }
+    }
+
+    const newNetDeclarations: List[] = [];
+    let nextNetCode = 1;
+
+    for (const entry of root) {
+        if (!Array.isArray(entry)) {
+            continue;
+        }
+
+        const items =
+            entry[0] === "footprint" || entry[0] === "module"
+                ? entry
+                : [entry];
+
+        for (const item of items) {
+            if (!Array.isArray(item)) {
+                continue;
+            }
+
+            const kind = item[0];
+            if (
+                kind !== "pad" &&
+                kind !== "zone" &&
+                kind !== "segment" &&
+                kind !== "arc" &&
+                kind !== "via"
+            ) {
+                continue;
+            }
+
+            const net = item.find(
+                (part): part is List =>
+                    Array.isArray(part) && part[0] === "net",
+            );
+            if (net === undefined || typeof net[1] !== "string") {
+                continue;
+            }
+
+            const netName = net[1];
+            let netCode = netName === "" ? 0 : netCodesByName.get(netName);
+
+            if (netCode === undefined) {
+                while (usedNetCodes.has(nextNetCode)) {
+                    nextNetCode++;
+                }
+
+                netCode = nextNetCode;
+                nextNetCode++;
+
+                usedNetCodes.add(netCode);
+                netCodesByName.set(netName, netCode);
+                newNetDeclarations.push(["net", netCode, netName]);
+            }
+
+            net[1] = netCode;
+
+            if (kind === "pad") {
+                net[2] = netName;
+            }
+
+            if (
+                kind === "zone" &&
+                !item.some(
+                    (part) => Array.isArray(part) && part[0] === "net_name",
+                )
+            ) {
+                item.push(["net_name", netName]);
+            }
+        }
+    }
+
+    root.push(...newNetDeclarations);
+}
+
 export class BoardParser {
     public parse(text: string): B.I_KicadPCB {
         const expr = listify(text); // Tokenize and listify here
@@ -722,7 +812,8 @@ export class BoardParser {
         }
         const root = expr[0] as List;
 
-        return parse_expr(
+        normalizeNamedNets(root);
+        const board = parse_expr(
             root,
             P.start("kicad_pcb"),
             P.pair("version", T.number),
@@ -760,5 +851,8 @@ export class BoardParser {
             P.collection("drawings", "dimension", T.item(parseDimension)),
             P.collection("groups", "group", T.item(parseGroup)),
         ) as unknown as B.I_KicadPCB;
+        board.segments ??= [];
+        board.vias ??= [];
+        return board;
     }
 }

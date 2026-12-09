@@ -1,2 +1,18 @@
 export { renderPcb } from "./render";
-export type { Pcb, RenderOptions, RenderResult } from "./types";
+export type {
+    EntityRef,
+    Pcb,
+    PcbFootprintItem,
+    PcbPadItem,
+    PcbSelectionItem,
+    PcbSelectionKind,
+    PcbTrackItem,
+    PcbViaItem,
+    PcbRenderOptions,
+    PcbRenderResult,
+    RenderOptions,
+    RenderResult,
+    RendererSelection,
+    RendererSelectionOperation,
+    SelectionItem,
+} from "./types";

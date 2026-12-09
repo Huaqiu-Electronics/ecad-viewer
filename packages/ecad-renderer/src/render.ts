@@ -2,11 +2,11 @@ import { KicadPCB } from "../../ecad-viewer-app/src/kicad/board";
 import { KicadSch } from "../../ecad-viewer-app/src/kicad/schematic";
 import { NewStrokeGlyph } from "../../ecad-viewer-app/src/kicad/text/newstroke-glyphs";
 import themes from "../../ecad-viewer-app/src/kicanvas/themes";
-import { BoardViewer } from "../../ecad-viewer-app/src/viewers/board/viewer";
+import { RoutingBoardViewer } from "./routing-preview";
 import { SchematicViewer } from "../../ecad-viewer-app/src/viewers/schematic/viewer";
 import { glyph_data } from "../../ecad-viewer-app/src/glyph";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
-import type { RenderOptions, RenderResult } from "./types";
+import type { PcbRenderOptions, PcbRenderResult, RenderOptions, RenderResult } from "./types";
 
 /**
  * The standalone renderer always bundles the full NewStroke glyph table
@@ -103,17 +103,25 @@ export async function renderSchematic(
 
 export async function renderPcb(
     pcb: boardProto.I_KicadPCB,
-    options: RenderOptions = {},
-): Promise<RenderResult<BoardViewer>> {
+    options: PcbRenderOptions = {},
+): Promise<PcbRenderResult<RoutingBoardViewer>> {
     const canvas = target(options);
-    const document = new KicadPCB("board.kicad_pcb", pcb);
-    return mount(
-        new BoardViewer(
-            canvas,
-            options.interactive ?? false,
-            themes.default.board,
-        ),
-        document as never,
+    // Footprint construction consumes Reference and Value from the renderer's property bag.
+    const renderModel = options.selection ? {
+        ...pcb,
+        footprints: pcb.footprints?.map((footprint) => ({
+            ...footprint,
+            properties: { ...footprint.properties },
+        })),
+    } : pcb;
+    const document = new KicadPCB("board.kicad_pcb", renderModel);
+    const viewer = new RoutingBoardViewer(
         canvas,
+        options.interactive ?? Boolean(options.selection),
+        themes.default.board,
+        renderModel,
     );
+    const rendered = await mount(viewer, document as never, canvas);
+    const selection = options.selection && viewer.enableSelection(document, pcb, options.selection);
+    return { ...rendered, routing: viewer, selection };
 }
