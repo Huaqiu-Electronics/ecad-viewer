@@ -1,0 +1,528 @@
+import { Logger } from "../../ecad-viewer-app/src/base/log";
+import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
+import { Footprint } from "../../ecad-viewer-app/src/kicad/board";
+import type { ArcSegment, KicadPCB, LineSegment, Pad, Via } from "../../ecad-viewer-app/src/kicad/board";
+import { KiCanvasSelectEvent } from "../../ecad-viewer-app/src/viewers/base/events";
+import type { BoardPainter } from "../../ecad-viewer-app/src/viewers/board/painter";
+import type { BoardViewer } from "../../ecad-viewer-app/src/viewers/board/viewer";
+import { createSelectionCrossingTest } from "./pcb-selection-crossing";
+import { footprintBounds, matchesSelection, pcbObjectGeometry, selectionGeometry, visibleBounds } from "./pcb-selection-geometry";
+import type { SelectionGeometry } from "./pcb-selection-geometry";
+import { formatFootprintLayer, footprintLayersAt } from "./pcb-selection-layer-hits";
+import type { EntityRef, Pcb, PcbFootprintItem, PcbRenderOptions, PcbSelectionItem, PcbSelectionKind, RendererSelection } from "./types";
+
+type SelectionRef = EntityRef<PcbSelectionKind>;
+type Entry =
+    | { item: PcbFootprintItem; node: Footprint; geometry: SelectionGeometry }
+    | { item: Exclude<PcbSelectionItem, PcbFootprintItem>; node: Pad | LineSegment | ArcSegment | Via; geometry: SelectionGeometry };
+
+function objectId(data: { tstamp: string; uuid?: unknown }, index: number): string {
+    if (typeof data.uuid === "string" && data.uuid) {
+        return data.uuid;
+    }
+    return data.tstamp || "@index:" + index;
+}
+
+function selectionKey(ref: SelectionRef): string {
+    return `${ref.kind}:${ref.id}`;
+}
+type HitMode = "point" | "contained" | "crossing";
+type Gesture = {
+    pointerId: number;
+    start: Vec2;
+    boardAnchor: Vec2;
+    pointer: Vec2;
+    phase: "pressed" | "dragging";
+};
+type Options = NonNullable<PcbRenderOptions["selection"]>;
+
+const DRAG_THRESHOLD = 5;
+const POINT_TOLERANCE = 2;
+const EDGE_PAN_WIDTH = 24;
+const EDGE_PAN_SPEED = 600;
+const log = new Logger("pcb:selection");
+
+export class PcbSelection implements RendererSelection<PcbSelectionItem> {
+    readonly #entries = new Map<string, Entry>();
+    readonly #abort = new AbortController();
+    readonly #overlay: HTMLCanvasElement;
+    readonly #window: Window;
+    readonly #crosses: ReturnType<typeof createSelectionCrossingTest>;
+    #boxKinds = new Set<PcbSelectionKind>(["pcb-footprint"]);
+    #selected = new Set<string>();
+    #gesture?: Gesture;
+    #menu?: HTMLElement;
+    #menuAbort?: AbortController;
+    #suppressClick = false;
+    #frame?: number;
+    #panFrame?: number;
+    #lastPanTime?: number;
+
+    constructor(
+        private readonly viewer: BoardViewer,
+        board: KicadPCB,
+        originalBoard: Pcb,
+        private readonly painter: BoardPainter,
+        private readonly options: Options,
+        interactive: boolean,
+    ) {
+        this.#crosses = createSelectionCrossingTest(painter, viewer.layers);
+        const sources = new Map<string, PcbFootprintItem["data"]>();
+        const duplicates = new Set<string>();
+        for (const data of originalBoard.footprints ?? []) {
+            const id = data.uuid || data.tstamp;
+            if (!id) {
+                log.warn("Skipping a footprint without a UUID or timestamp");
+                continue;
+            }
+            if (sources.has(id)) {
+                duplicates.add(id);
+                continue;
+            }
+            sources.set(id, data);
+        }
+        for (const footprint of board.footprints) {
+            const id = footprint.uuid || footprint.tstamp;
+            const data = id ? sources.get(id) : undefined;
+            if (!id || !data || duplicates.has(id)) {
+                continue;
+            }
+            this.#addEntry({
+                item: { kind: "pcb-footprint", id, reference: footprint.reference, value: footprint.value, data },
+                node: footprint,
+                geometry: selectionGeometry(footprint, painter),
+            });
+            footprint.pads.forEach((pad, index) => {
+                const padData = data.pads?.[index];
+                if (padData) {
+                    this.#addEntry({
+                        item: { kind: "pcb-pad", id: `${id}/${objectId(padData, index)}`, footprintId: id, reference: footprint.reference, data: padData },
+                        node: pad,
+                        geometry: pcbObjectGeometry(pad, painter),
+                    });
+                }
+            });
+        }
+        for (const id of duplicates) {
+            log.warn("Skipping duplicate footprint identity", id);
+        }
+        board.segments.forEach((segment, index) => {
+            const data = originalBoard.segments?.[index];
+            if (data) {
+                this.#addEntry({
+                    item: { kind: "pcb-track", id: objectId(data, index), data },
+                    node: segment,
+                    geometry: pcbObjectGeometry(segment, painter),
+                });
+            }
+        });
+        board.vias.forEach((via, index) => {
+            const data = originalBoard.vias?.[index];
+            if (data) {
+                this.#addEntry({
+                    item: { kind: "pcb-via", id: objectId(data, index), data },
+                    node: via,
+                    geometry: pcbObjectGeometry(via, painter),
+                });
+            }
+        });
+        const canvas = viewer.canvas;
+        this.#window = canvas.ownerDocument.defaultView ?? window;
+        this.#overlay = canvas.ownerDocument.createElement("canvas");
+        this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block";
+        this.#overlay.setAttribute("aria-hidden", "true");
+        this.#overlay.dataset.pcbSelectionOverlay = "";
+        canvas.after(this.#overlay);
+        if (interactive) {
+            const { signal } = this.#abort;
+            canvas.addEventListener("pointerdown", this.#pointerDown, { signal });
+            canvas.addEventListener("lostpointercapture", this.#pointerCancel, { signal });
+            canvas.addEventListener("click", this.#discardClick, { signal, capture: true });
+            canvas.addEventListener("dblclick", this.#discardClick, { signal, capture: true });
+            this.#window.addEventListener("pointermove", this.#pointerMove, { signal });
+            this.#window.addEventListener("pointerup", this.#pointerUp, { signal });
+            this.#window.addEventListener("pointercancel", this.#pointerCancel, { signal });
+            this.#window.addEventListener("keydown", this.#keyDown, { signal, capture: true });
+            this.#window.addEventListener("blur", this.#windowBlur, { signal });
+        }
+    }
+
+    #addEntry(entry: Entry): void {
+        this.#entries.set(selectionKey(entry.item), entry);
+    }
+
+    applySelection(items: readonly SelectionRef[]): void {
+        this.#selected = new Set(items.map(selectionKey));
+        this.#schedule();
+    }
+
+    readItem(ref: SelectionRef): PcbSelectionItem | undefined {
+        return this.#entries.get(selectionKey(ref))?.item;
+    }
+
+    listItems(): readonly PcbSelectionItem[] {
+        return [...this.#entries.values()].map(({ item }) => item);
+    }
+
+    setBoxSelectionKinds(kinds: readonly PcbSelectionKind[]): void {
+        this.#boxKinds = new Set(kinds);
+        this.#schedule();
+    }
+
+    click(event: MouseEvent): void {
+        if (this.viewer.commentModeEnabled || event.button !== 0) {
+            return;
+        }
+        this.#closeMenu();
+        if (this.#boxKinds.size === 0) {
+            return;
+        }
+        const point = this.#screenPoint(event);
+        const bounds = new BBox(point.x - POINT_TOLERANCE, point.y - POINT_TOLERANCE,
+            POINT_TOLERANCE * 2, POINT_TOLERANCE * 2);
+        const hits = this.#hits(bounds, "point", point);
+        if (hits.length > 1) {
+            this.#chooseItem(hits, point, event);
+            return;
+        }
+        this.#commit(hits.map(({ item }) => item), event);
+    }
+
+    draw(): void {
+        const overlay = this.#overlay;
+        const canvas = this.viewer.canvas;
+        const ctx = overlay.getContext("2d");
+        if (!ctx || !canvas.clientWidth || !canvas.clientHeight) {
+            return;
+        }
+        overlay.style.left = canvas.offsetLeft + "px";
+        overlay.style.top = canvas.offsetTop + "px";
+        overlay.style.width = canvas.clientWidth + "px";
+        overlay.style.height = canvas.clientHeight + "px";
+        if (overlay.width !== canvas.width) {
+            overlay.width = canvas.width;
+        }
+        if (overlay.height !== canvas.height) {
+            overlay.height = canvas.height;
+        }
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        ctx.setTransform(overlay.width / canvas.clientWidth, 0, 0, overlay.height / canvas.clientHeight, 0, 0);
+        ctx.lineWidth = 1.5;
+        const visibleLayers = this.#visibleLayers();
+        const camera = this.viewer.viewport.camera;
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "#42d8ff";
+        ctx.fillStyle = "rgba(40, 155, 220, .22)";
+        for (const id of this.#selected) {
+            const entry = this.#entries.get(id);
+            const bounds = entry && visibleBounds(entry.geometry, visibleLayers, camera);
+            if (bounds) {
+                this.#drawBounds(ctx, bounds);
+            }
+        }
+        const gesture = this.#gesture;
+        if (gesture?.phase === "dragging") {
+            const box = this.#dragBox(gesture);
+            ctx.strokeStyle = "#52e8ad";
+            ctx.fillStyle = "rgba(33, 170, 119, .15)";
+            for (const { bounds } of this.#hits(box.rectangle, box.crossing ? "crossing" : "contained")) {
+                this.#drawBounds(ctx, bounds);
+            }
+            ctx.setLineDash(box.crossing ? [5, 4] : []);
+            this.#drawBounds(ctx, box.rectangle);
+        }
+    }
+
+    dispose(): void {
+        this.#abort.abort();
+        this.#closeMenu();
+        this.#finishGesture();
+        if (this.#frame !== undefined) {
+            this.#window.cancelAnimationFrame(this.#frame);
+        }
+        this.#overlay.remove();
+    }
+
+    #visibleLayers(): ReadonlySet<string> {
+        const visible = new Set<string>();
+        for (const layer of this.viewer.layers.in_display_order()) {
+            if (layer.visible && (layer.opacity ?? 1) > 0) {
+                visible.add(layer.name);
+            }
+        }
+        return visible;
+    }
+
+    #hits(rectangle: BBox, mode: HitMode, point?: Vec2) {
+        const visible = this.#visibleLayers();
+        const camera = this.viewer.viewport.camera;
+        const hits = [];
+        for (const entry of this.#entries.values()) {
+            if (!this.#boxKinds.has(entry.item.kind)) {
+                continue;
+            }
+            const visibleBox = visibleBounds(entry.geometry, visible, camera);
+            if (!visibleBox) {
+                continue;
+            }
+            const bounds = mode === "contained" && entry.node instanceof Footprint
+                ? footprintBounds(entry.geometry, entry.node.at.position, camera)
+                : visibleBox;
+            const footprintClick = point && entry.item.kind === "pcb-footprint";
+            const hitBox = footprintClick ? new BBox(point.x, point.y) : rectangle;
+            if (matchesSelection(bounds, hitBox, mode !== "contained")
+                && (footprintClick || mode === "contained" || this.#crosses(entry.node, entry.geometry, visible, camera, hitBox))) {
+                hits.push({ ...entry, bounds });
+            }
+        }
+        return hits;
+    }
+
+    #schedule(): void {
+        if (this.#abort.signal.aborted || this.#frame !== undefined) {
+            return;
+        }
+        this.#frame = this.#window.requestAnimationFrame(() => {
+            this.#frame = undefined;
+            this.draw();
+        });
+    }
+
+    #drawBounds(ctx: CanvasRenderingContext2D, bounds: BBox): void {
+        ctx.fillRect(bounds.x, bounds.y, bounds.w, bounds.h);
+        ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
+    }
+
+    #screenPoint(event: MouseEvent): Vec2 {
+        return this.#canvasPoint(new Vec2(event.clientX, event.clientY));
+    }
+
+    #canvasPoint(pointer: Vec2): Vec2 {
+        const { left, top } = this.viewer.canvas.getBoundingClientRect();
+        return new Vec2(pointer.x - left, pointer.y - top);
+    }
+
+    #dragBox(gesture: Gesture) {
+        const start = this.viewer.viewport.camera.world_to_screen(gesture.boardAnchor);
+        const end = this.#canvasPoint(gesture.pointer);
+        return {
+            rectangle: BBox.from_corners(start.x, start.y, end.x, end.y),
+            crossing: end.x < start.x,
+        };
+    }
+
+    #pointerDown = (event: PointerEvent) => {
+        if (!event.isPrimary || event.button !== 0) {
+            return;
+        }
+        this.#suppressClick = false;
+        this.#closeMenu();
+        if (this.viewer.commentModeEnabled) {
+            return;
+        }
+        const start = this.#screenPoint(event);
+        this.#gesture = {
+            phase: "pressed",
+            pointerId: event.pointerId,
+            start,
+            boardAnchor: this.viewer.viewport.camera.screen_to_world(start),
+            pointer: new Vec2(event.clientX, event.clientY),
+        };
+    };
+
+    #pointerMove = (event: PointerEvent) => {
+        const gesture = this.#gesture;
+        if (!gesture || event.pointerId !== gesture.pointerId) {
+            return;
+        }
+        gesture.pointer.set(event.clientX, event.clientY);
+        if (gesture.phase === "pressed" && gesture.start.sub(this.#screenPoint(event)).magnitude >= DRAG_THRESHOLD) {
+            gesture.phase = "dragging";
+            this.viewer.canvas.setPointerCapture(event.pointerId);
+            this.#suppressClick = true;
+        }
+        if (gesture.phase === "dragging") {
+            this.#schedule();
+            if (this.#panFrame === undefined) {
+                this.#panFrame = this.#window.requestAnimationFrame(this.#panAtEdge);
+            }
+        }
+    };
+
+    #pointerUp = (event: PointerEvent) => {
+        const gesture = this.#gesture;
+        if (!gesture || gesture.pointerId !== event.pointerId) {
+            return;
+        }
+        gesture.pointer.set(event.clientX, event.clientY);
+        const dragged = gesture.phase === "dragging" || gesture.start.sub(this.#screenPoint(event)).magnitude >= DRAG_THRESHOLD;
+        this.#finishGesture();
+        if (dragged && !this.viewer.commentModeEnabled) {
+            this.#suppressClick = true;
+            const { rectangle, crossing } = this.#dragBox(gesture);
+            if (this.#boxKinds.size === 0) {
+                return;
+            }
+            this.#commit(this.#hits(rectangle, crossing ? "crossing" : "contained").map(({ item }) => item), event);
+        }
+    };
+
+    #panAtEdge = (time: number) => {
+        this.#panFrame = undefined;
+        const gesture = this.#gesture;
+        if (gesture?.phase !== "dragging" || this.viewer.commentModeEnabled) {
+            this.#lastPanTime = undefined;
+            return;
+        }
+        const canvas = this.viewer.canvas;
+        const point = this.#canvasPoint(gesture.pointer);
+        const { clientWidth: width, clientHeight: height } = canvas;
+        const edge = Math.min(EDGE_PAN_WIDTH, width / 4, height / 4);
+        if (edge <= 0 || point.x < 0 || point.x > width || point.y < 0 || point.y > height) {
+            this.#lastPanTime = undefined;
+            return;
+        }
+        const dx = (Math.max(0, point.x - width + edge) - Math.max(0, edge - point.x)) / edge;
+        const dy = (Math.max(0, point.y - height + edge) - Math.max(0, edge - point.y)) / edge;
+        if (dx === 0 && dy === 0) {
+            this.#lastPanTime = undefined;
+            return;
+        }
+        const elapsed = Math.min(32, time - (this.#lastPanTime ?? time));
+        this.#lastPanTime = time;
+        if (elapsed > 0) {
+            const camera = this.viewer.viewport.camera;
+            camera.translate(new Vec2(dx, dy).multiply(elapsed * EDGE_PAN_SPEED / 1000 / camera.zoom));
+            this.viewer.draw();
+        }
+        this.#panFrame = this.#window.requestAnimationFrame(this.#panAtEdge);
+    };
+
+    #pointerCancel = (event: PointerEvent) => {
+        if (this.#gesture?.pointerId === event.pointerId) {
+            this.#suppressClick = true;
+            this.#finishGesture();
+        }
+    };
+
+    #windowBlur = () => this.#finishGesture();
+
+    #keyDown = (event: KeyboardEvent) => {
+        if (event.key !== "Escape" || (!this.#gesture && !this.#menu)) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        this.#suppressClick ||= this.#gesture !== undefined;
+        this.#finishGesture();
+        this.#closeMenu();
+    };
+
+    #finishGesture(): void {
+        const gesture = this.#gesture;
+        this.#gesture = undefined;
+        this.#lastPanTime = undefined;
+        if (this.#panFrame !== undefined) {
+            this.#window.cancelAnimationFrame(this.#panFrame);
+            this.#panFrame = undefined;
+        }
+        const canvas = this.viewer.canvas;
+        if (gesture && canvas.hasPointerCapture(gesture.pointerId)) {
+            canvas.releasePointerCapture(gesture.pointerId);
+        }
+        this.#schedule();
+    }
+
+    #discardClick = (event: MouseEvent) => {
+        if (this.#suppressClick && event.detail !== 0) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    };
+
+    #commit(items: readonly PcbSelectionItem[], event: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">): void {
+        if (event.shiftKey && (event.ctrlKey || event.metaKey)) {
+            if (items.length > 0) {
+                this.options.onCommit({ mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) });
+            }
+            return;
+        }
+        this.options.onCommit({ mode: event.shiftKey ? "add" : "replace", items });
+    }
+
+    #chooseItem(candidates: readonly Entry[], screenPoint: Vec2, event: MouseEvent): void {
+        const document = this.viewer.canvas.ownerDocument;
+        const layersAtPoint = footprintLayersAt(
+            this.painter,
+            this.viewer.layers,
+            this.viewer.viewport.camera.screen_to_world(screenPoint),
+            document.createElement("canvas").getContext("2d"),
+        );
+        const menu = document.createElement("div");
+        menu.setAttribute("role", "group");
+        menu.setAttribute("aria-label", "PCB selection");
+        menu.style.cssText = "position:fixed;z-index:1000;display:grid;padding:4px;background:Canvas;color:CanvasText;border:1px solid GrayText;max-width:calc(100vw - 16px);max-height:40vh;overflow:auto";
+        this.#menu = menu;
+        this.#menuAbort = new AbortController();
+        const { signal } = this.#menuAbort;
+        for (const { item, node } of candidates) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.style.cssText = "display:grid;gap:2px;min-width:0;padding:5px 8px;text-align:left;overflow-wrap:anywhere";
+            const title = document.createElement("span");
+            const details = document.createElement("small");
+            switch (item.kind) {
+                case "pcb-footprint": {
+                    title.textContent = [item.reference || item.id, item.value].filter(Boolean).join(" ");
+                    if (node instanceof Footprint) {
+                        const side = node.layer === "F.Cu" ? "顶面" : node.layer === "B.Cu" ? "底面" : node.layer;
+                        const layers = layersAtPoint(node).map(formatFootprintLayer);
+                        details.textContent = [side, layers.join("、")].filter(Boolean).join(" · ");
+                    }
+                    break;
+                }
+                case "pcb-track": {
+                    title.textContent = "Track · " + item.data.layer;
+                    details.textContent = item.data.width + " mm";
+                    break;
+                }
+                case "pcb-pad": {
+                    title.textContent = (item.reference || "Footprint") + " pad " + (item.data.number || "unnumbered");
+                    details.textContent = item.data.layers.join(", ");
+                    break;
+                }
+                case "pcb-via": {
+                    title.textContent = "Via";
+                    details.textContent = item.data.layers.join(", ");
+                    break;
+                }
+            }
+            button.append(title, details);
+            button.addEventListener("click", () => {
+                this.#closeMenu();
+                if (node instanceof Footprint && !(event.shiftKey && (event.ctrlKey || event.metaKey))) {
+                    this.viewer.dispatchEvent(new KiCanvasSelectEvent({ item: node, previous: null }));
+                }
+                this.#commit([item], event);
+            }, { signal });
+            menu.append(button);
+        }
+        document.body.append(menu);
+        menu.style.left = Math.max(0, Math.min(event.clientX, this.#window.innerWidth - menu.offsetWidth)) + "px";
+        menu.style.top = Math.max(0, Math.min(event.clientY, this.#window.innerHeight - menu.offsetHeight)) + "px";
+        menu.querySelector("button")?.focus();
+        document.addEventListener("pointerdown", (next) => {
+            if (!(next.target instanceof Node) || !menu.contains(next.target)) {
+                this.#closeMenu();
+            }
+        }, { signal, capture: true });
+    }
+
+    #closeMenu(): void {
+        this.#menuAbort?.abort();
+        this.#menuAbort = undefined;
+        this.#menu?.remove();
+        this.#menu = undefined;
+    }
+}
