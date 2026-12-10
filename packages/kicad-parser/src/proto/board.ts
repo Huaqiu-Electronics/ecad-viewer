@@ -99,6 +99,7 @@ export interface I_GraphicItem {
     tstamp: string;
     locked: boolean;
     uuid?: string;
+    net?: number;
 }
 
 export interface I_Line extends I_GraphicItem {

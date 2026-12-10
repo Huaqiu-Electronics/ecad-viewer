@@ -47,6 +47,9 @@ export class BoardViewer extends DocumentViewer<
         this.#layer_visibility_ctrl = ctr;
     }
     public highlight_net(num: number | null) {
+        if (num !== null && num < 0) {
+            return;
+        }
         this.#layer_visibility_ctrl?.clear_highlight();
         if (this.painter.paint_net(this.board, num, this.layer_visibility)) {
             if (num) {
@@ -108,6 +111,9 @@ export class BoardViewer extends DocumentViewer<
     }
 
     public focus_net(num: number | null) {
+        if (num !== null && num < 0) {
+            return;
+        }
         this.highlight_net(num);
         const net_bbox = this.painter.net_bbox;
         if (net_bbox) {

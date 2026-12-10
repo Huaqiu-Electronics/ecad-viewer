@@ -1,4 +1,3 @@
-import type { boardProto } from "@huaqiu/kicad-sexpr-parser";
 import { Vec2 } from "../../ecad-viewer-app/src/base/math";
 import type { BoardTheme } from "../../ecad-viewer-app/src/kicad";
 import type { KicadPCB } from "../../ecad-viewer-app/src/kicad/board";
@@ -34,26 +33,47 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
     #copper: Copper[] = [];
     #vias: Via[] = [];
 
-    constructor(canvas: HTMLCanvasElement, interactive: boolean, theme: BoardTheme, pcb: boardProto.I_KicadPCB) {
+    constructor(
+        canvas: HTMLCanvasElement,
+        interactive: boolean,
+        theme: BoardTheme,
+        private readonly sourceVias: Pcb["vias"],
+    ) {
         super(canvas, interactive, theme);
-        for (const layer of pcb.layers ?? []) {
-            if (layer.canonical_name.endsWith(".Cu") && layer.user_name) {
+    }
+
+    #indexFixedCopper(): void {
+        for (const layer of this.board.layers) {
+            if (layer.canonical_name?.endsWith(".Cu") && layer.user_name) {
                 this.#layerNames.set(layer.user_name, layer.canonical_name);
             }
         }
-        for (const segment of pcb.segments ?? []) {
+        for (const segment of this.board.segments) {
             if (!("mid" in segment)) {
                 this.#fixedSegments.add(segmentKey(segment.layer, segment.width, segment.start, segment.end));
             }
         }
-        for (const via of pcb.vias ?? []) {
+        for (const [index, via] of this.board.vias.entries()) {
+            // The board model defaults a missing position to the origin.
+            const position = this.sourceVias?.[index]?.at?.position;
+            if (
+                !Number.isFinite(position?.x) ||
+                !Number.isFinite(position?.y) ||
+                !Number.isFinite(via.size) ||
+                via.size <= 0 ||
+                via.layers.length === 0 ||
+                via.layers.some(layer => !layer)
+            ) {
+                continue;
+            }
             this.#fixedVias.add(viaKey(via.at.position, via.size, via.layers));
         }
     }
 
     setSnapshot(snapshot: RoutingSnapshot) {
         if (!this.#overlay) {
-            this.#overlay = document.createElement("canvas");
+            this.#indexFixedCopper();
+            this.#overlay = this.canvas.ownerDocument.createElement("canvas");
             this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block";
             this.#overlay.setAttribute("aria-hidden", "true");
             this.canvas.after(this.#overlay);
@@ -129,17 +149,31 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
         const overlay = this.#overlay;
         const ctx = overlay?.getContext("2d");
         const { canvas } = this;
-        if (!overlay || !ctx || !canvas.clientWidth || !canvas.clientHeight || !this.layers) return;
+        if (!overlay || !ctx || !canvas.clientWidth || !canvas.clientHeight || !this.layers) {
+            return;
+        }
         const left = canvas.offsetLeft + "px";
         const top = canvas.offsetTop + "px";
         const width = canvas.clientWidth + "px";
         const height = canvas.clientHeight + "px";
-        if (overlay.style.left !== left) overlay.style.left = left;
-        if (overlay.style.top !== top) overlay.style.top = top;
-        if (overlay.style.width !== width) overlay.style.width = width;
-        if (overlay.style.height !== height) overlay.style.height = height;
-        if (overlay.width !== canvas.width) overlay.width = canvas.width;
-        if (overlay.height !== canvas.height) overlay.height = canvas.height;
+        if (overlay.style.left !== left) {
+            overlay.style.left = left;
+        }
+        if (overlay.style.top !== top) {
+            overlay.style.top = top;
+        }
+        if (overlay.style.width !== width) {
+            overlay.style.width = width;
+        }
+        if (overlay.style.height !== height) {
+            overlay.style.height = height;
+        }
+        if (overlay.width !== canvas.width) {
+            overlay.width = canvas.width;
+        }
+        if (overlay.height !== canvas.height) {
+            overlay.height = canvas.height;
+        }
         ctx.resetTransform();
         ctx.clearRect(0, 0, overlay.width, overlay.height);
         const scaleX = overlay.width / canvas.clientWidth;
@@ -155,7 +189,9 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
         );
         const palette = new Map<string, string>();
         for (const layer of this.layers.in_display_order()) {
-            if (layer.visible) palette.set(layer.name, layer.color.to_css());
+            if (layer.visible) {
+                palette.set(layer.name, layer.color.to_css());
+            }
         }
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -163,7 +199,9 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
         for (const [layer, color] of palette) {
             ctx.strokeStyle = color;
             for (const copper of this.#copper) {
-                if (copper.layer !== layer) continue;
+                if (copper.layer !== layer) {
+                    continue;
+                }
                 ctx.lineWidth = copper.width;
                 ctx.stroke(copper.path);
             }
@@ -171,7 +209,9 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
         for (const via of this.#vias) {
             const layer = via.layers.find(name => palette.has(name));
             const color = layer === undefined ? undefined : palette.get(layer);
-            if (color === undefined) continue;
+            if (color === undefined) {
+                continue;
+            }
             ctx.fillStyle = color;
             ctx.beginPath();
             ctx.arc(via.position.x, via.position.y, via.diameter / 2, 0, Math.PI * 2);

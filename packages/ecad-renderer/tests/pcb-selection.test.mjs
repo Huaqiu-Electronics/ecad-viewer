@@ -139,6 +139,28 @@ test("left-to-right must enclose the full footprint when only one of its layers 
     }
 });
 
+test("trapezoid pads use the drawn copper for containment and crossing", () => {
+    const board = `(kicad_pcb (version 20240108)
+        (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+        (footprint "Example:Trapezoid" (layer "F.Cu") (at 40 40) (uuid "fp-1")
+            (fp_text reference "J1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))
+            (pad "1" smd trapezoid (at 0 0) (size 2 2) (rect_delta 2 0) (layers "F.Cu"))))`;
+    const { drag, selection } = mountHarness(board);
+    try {
+        for (const kind of ["pcb-footprint", "pcb-pad"]) {
+            selection.setBoxSelectionKinds([kind]);
+            assert.deepEqual({
+                incomplete: drag([38.8, 38.7], [41.2, 41.2]),
+                enclosed: drag([38.8, 37.8], [41.2, 42.2]),
+                protrudingCopper: drag([39.8, 41.25], [38.5, 42.5]),
+                emptyCorner: drag([41.5, 41.25], [40, 42.5]),
+            }, { incomplete: [], enclosed: ["J1"], protrudingCopper: ["J1"], emptyCorner: [] }, kind);
+        }
+    } finally {
+        selection.dispose();
+    }
+});
+
 test("edge pan keeps the starting board point and selects newly revealed footprints", () => {
     const board = `(kicad_pcb (version 20240108) (generator pcbnew)
         (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
