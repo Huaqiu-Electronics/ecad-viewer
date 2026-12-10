@@ -14,8 +14,7 @@ import {
     parseTitleBlock,
 } from "./common";
 import { listify, type List } from "./tokenizer";
-
-
+import { NetTable } from "./net-table";
 
 function parseLayer(expr: Parseable): B.I_Layer {
     return parse_expr(
@@ -123,13 +122,83 @@ function parseNet(expr: Parseable): B.I_Net {
     ) as unknown as B.I_Net;
 }
 
-function parseNetReference(expr: Parseable): B.I_Net {
-    return parse_expr(
+function parseNetReference(expr: Parseable, netTable: NetTable): B.I_Net {
+    const { reference, name } = parse_expr(
         expr,
         P.start("net"),
-        P.positional("number", T.number),
+        P.positional("reference", T.any),
         P.positional("name", T.string),
-    ) as unknown as B.I_Net;
+    ) as {
+        reference?: number | string;
+        name?: string;
+    };
+
+    const net = netTable.resolve(reference);
+    if (typeof reference !== "number" || name === undefined) {
+        return net;
+    }
+
+    if (net.number < 0) {
+        // As in KiCad, a pad's explicit name can recover a missing legacy ID.
+        return netTable.hasLegacyCode(reference) ? net : netTable.resolve(name);
+    }
+    if (netTable.normalizeName(name) !== net.name) {
+        // Do not associate a conflicting pad with any real network.
+        return netTable.orphaned;
+    }
+
+    return net;
+}
+
+function parseNetCode(expr: Parseable, netTable: NetTable): number {
+    return netTable.resolve(expr[1]).number;
+}
+
+function findProperty(expr: List, tag: string): List | undefined {
+    for (const part of expr) {
+        if (Array.isArray(part) && part[0] === tag) {
+            return part;
+        }
+    }
+    return undefined;
+}
+
+function isCopperLayer(layer: string, copperLayers: ReadonlySet<string>): boolean {
+    return layer.endsWith(".Cu") || copperLayers.has(layer);
+}
+
+function hasCopperLayer(layers: string[], copperLayers: ReadonlySet<string>): boolean {
+    for (const layer of layers) {
+        if (isCopperLayer(layer, copperLayers)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function parseNetworkGraphic(
+    expr: Parseable,
+    parseGraphic: (expr: Parseable) => B.I_GraphicItem,
+    netTable: NetTable,
+    copperLayers: ReadonlySet<string>,
+): B.I_GraphicItem {
+    const graphic = parseGraphic(expr);
+    if (Array.isArray(expr) && graphic.layer && isCopperLayer(graphic.layer, copperLayers)) {
+        const reference = findProperty(expr, "net");
+        if (reference) {
+            graphic.net = netTable.resolve(reference[1]).number;
+        }
+    }
+    return graphic;
+}
+
+function graphicCollection(
+    tag: string,
+    parseGraphic: (expr: Parseable) => B.I_GraphicItem,
+    netTable: NetTable,
+    copperLayers: ReadonlySet<string>,
+) {
+    return P.collection("drawings", tag, T.item(parseNetworkGraphic, parseGraphic, netTable, copperLayers));
 }
 
 function parseLine(expr: Parseable, start: string): B.I_Line {
@@ -374,8 +443,8 @@ function parseDimension(expr: Parseable): B.I_Dimension {
     ) as unknown as B.I_Dimension;
 }
 
-function parsePad(expr: Parseable): B.I_Pad {
-    return parse_expr(
+function parsePad(expr: Parseable, netTable: NetTable): B.I_Pad {
+    const pad = parse_expr(
         expr,
         P.start("pad"),
         P.positional("number", T.string),
@@ -419,7 +488,7 @@ function parsePad(expr: Parseable): B.I_Pad {
             P.positional("width", T.number),
             P.vec2("offset"),
         ),
-        P.item("net", parseNetReference),
+        P.item("net", parseNetReference, netTable),
         P.object(
             "options",
             {},
@@ -442,6 +511,11 @@ function parsePad(expr: Parseable): B.I_Pad {
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
     ) as unknown as B.I_Pad;
+
+    if (pad.type === "np_thru_hole") {
+        delete pad.net;
+    }
+    return pad;
 }
 
 function parseModel(expr: Parseable): B.I_Model {
@@ -536,12 +610,16 @@ function parseZoneKeepout(expr: Parseable): B.I_ZoneKeepout {
     ) as unknown as B.I_ZoneKeepout;
 }
 
-function parseZone(expr: Parseable): B.I_Zone {
-    return parse_expr(
+function parseZone(
+    expr: Parseable,
+    netTable: NetTable,
+    copperLayers: ReadonlySet<string>,
+): B.I_Zone {
+    const zone = parse_expr(
         expr,
         P.start("zone"),
         P.atom("locked"),
-        P.pair("net", T.number),
+        P.pair("net", T.any),
         P.pair("net_name", T.string),
         P.pair("name", T.string),
         P.pair("layer", T.string),
@@ -573,13 +651,44 @@ function parseZone(expr: Parseable): B.I_Zone {
         ),
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
-    ) as unknown as B.I_Zone;
+    ) as Omit<B.I_Zone, "net" | "net_name"> & {
+        net?: number | string;
+        net_name?: string;
+    };
+
+    const layers = zone.layers ?? (zone.layer ? [zone.layer] : []);
+    if (
+        zone.keepout ||
+        (Array.isArray(expr) && findProperty(expr, "placement") !== undefined) ||
+        (layers.length > 0 && !hasCopperLayer(layers, copperLayers))
+    ) {
+        return { ...zone, net: 0, net_name: "" };
+    }
+
+    const reference = zone.net;
+    const legacyName = zone.net_name;
+    if (
+        typeof reference === "string" &&
+        legacyName &&
+        netTable.normalizeName(reference) !== netTable.normalizeName(legacyName)
+    ) {
+        return { ...zone, net: netTable.orphaned.number, net_name: "" };
+    }
+
+    // Legacy zone names may correct a stale numeric reference.
+    const net = netTable.resolve(legacyName || reference || 0);
+    return { ...zone, net: net.number, net_name: net.name };
 }
 
-function parseFootprint(expr: Parseable): B.I_Footprint {
+function parseFootprint(
+    expr: Parseable,
+    netTable: NetTable,
+    copperLayers: ReadonlySet<string>,
+): B.I_Footprint {
+    const kind = Array.isArray(expr) && expr[0] === "module" ? "module" : "footprint";
     return parse_expr(
         expr,
-        P.start("footprint"),
+        P.start(kind),
         P.positional("library_link", T.string),
         P.pair("version", T.number),
         P.pair("embedded_fonts", T.boolean),
@@ -624,19 +733,19 @@ function parseFootprint(expr: Parseable): B.I_Footprint {
             "property",
             T.item(parsePropertyKicad8),
         ),
-        P.collection("drawings", "fp_line", T.item(parse_fp_Line)),
-        P.collection("drawings", "fp_circle", T.item(parse_fp_Circle)),
-        P.collection("drawings", "fp_arc", T.item(parse_fp_Arc)),
-        P.collection("drawings", "fp_poly", T.item(parse_fp_poly)),
-        P.collection("drawings", "fp_rect", T.item(parse_fp_Rect)),
+        graphicCollection("fp_line", parse_fp_Line, netTable, copperLayers),
+        graphicCollection("fp_circle", parse_fp_Circle, netTable, copperLayers),
+        graphicCollection("fp_arc", parse_fp_Arc, netTable, copperLayers),
+        graphicCollection("fp_poly", parse_fp_poly, netTable, copperLayers),
+        graphicCollection("fp_rect", parse_fp_Rect, netTable, copperLayers),
         P.collection("fp_texts", "fp_text", T.item(parseFpText)),
-        P.collection("zones", "zone", T.item(parseZone)),
+        P.collection("zones", "zone", T.item(parseZone, netTable, copperLayers)),
         P.collection("models", "model", T.item(parseModel)),
-        P.collection("pads", "pad", T.item(parsePad)),
+        P.collection("pads", "pad", T.item(parsePad, netTable)),
     ) as unknown as B.I_Footprint;
 }
 
-function parseLineSegment(expr: Parseable): B.I_LineSegment {
+function parseLineSegment(expr: Parseable, netTable: NetTable): B.I_LineSegment {
     return parse_expr(
         expr,
         P.start("segment"),
@@ -644,14 +753,14 @@ function parseLineSegment(expr: Parseable): B.I_LineSegment {
         P.vec2("end"),
         P.pair("width", T.number),
         P.pair("layer", T.string),
-        P.pair("net", T.number),
+        P.item("net", parseNetCode, netTable),
         P.atom("locked"),
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
     ) as unknown as B.I_LineSegment;
 }
 
-function parseArcSegment(expr: Parseable): B.I_ArcSegment {
+function parseArcSegment(expr: Parseable, netTable: NetTable): B.I_ArcSegment {
     return parse_expr(
         expr,
         P.start("arc"),
@@ -660,14 +769,14 @@ function parseArcSegment(expr: Parseable): B.I_ArcSegment {
         P.vec2("end"),
         P.pair("width", T.number),
         P.pair("layer", T.string),
-        P.pair("net", T.number),
+        P.item("net", parseNetCode, netTable),
         P.atom("locked"),
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
     ) as unknown as B.I_ArcSegment;
 }
 
-function parseVia(expr: Parseable): B.I_Via {
+function parseVia(expr: Parseable, netTable: NetTable): B.I_Via {
     return parse_expr(
         expr,
         P.start("via"),
@@ -679,7 +788,7 @@ function parseVia(expr: Parseable): B.I_Via {
         P.atom("keep_end_layers"),
         P.atom("locked"),
         P.atom("free"),
-        P.pair("net", T.number),
+        P.item("net", parseNetCode, netTable),
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
         P.atom("type", ["blind", "micro", "through-hole"]),
@@ -697,99 +806,9 @@ function parseGroup(expr: Parseable): B.I_Group {
     ) as unknown as B.I_Group;
 }
 
-function normalizeNamedNets(root: List): void {
-    const netCodesByName = new Map<string, number>();
-    const usedNetCodes = new Set<number>([0]);
-
-    // Reserve existing net codes before assigning codes to named nets.
-    for (const entry of root) {
-        if (
-            Array.isArray(entry) &&
-            entry[0] === "net" &&
-            typeof entry[1] === "number" &&
-            typeof entry[2] === "string"
-        ) {
-            netCodesByName.set(entry[2], entry[1]);
-            usedNetCodes.add(entry[1]);
-        }
-    }
-
-    const newNetDeclarations: List[] = [];
-    let nextNetCode = 1;
-
-    for (const entry of root) {
-        if (!Array.isArray(entry)) {
-            continue;
-        }
-
-        const items =
-            entry[0] === "footprint" || entry[0] === "module"
-                ? entry
-                : [entry];
-
-        for (const item of items) {
-            if (!Array.isArray(item)) {
-                continue;
-            }
-
-            const kind = item[0];
-            if (
-                kind !== "pad" &&
-                kind !== "zone" &&
-                kind !== "segment" &&
-                kind !== "arc" &&
-                kind !== "via"
-            ) {
-                continue;
-            }
-
-            const net = item.find(
-                (part): part is List =>
-                    Array.isArray(part) && part[0] === "net",
-            );
-            if (net === undefined || typeof net[1] !== "string") {
-                continue;
-            }
-
-            const netName = net[1];
-            let netCode = netName === "" ? 0 : netCodesByName.get(netName);
-
-            if (netCode === undefined) {
-                while (usedNetCodes.has(nextNetCode)) {
-                    nextNetCode++;
-                }
-
-                netCode = nextNetCode;
-                nextNetCode++;
-
-                usedNetCodes.add(netCode);
-                netCodesByName.set(netName, netCode);
-                newNetDeclarations.push(["net", netCode, netName]);
-            }
-
-            net[1] = netCode;
-
-            if (kind === "pad") {
-                net[2] = netName;
-            }
-
-            if (
-                kind === "zone" &&
-                !item.some(
-                    (part) => Array.isArray(part) && part[0] === "net_name",
-                )
-            ) {
-                item.push(["net_name", netName]);
-            }
-        }
-    }
-
-    root.push(...newNetDeclarations);
-}
-
 export class BoardParser {
     public parse(text: string): B.I_KicadPCB {
-        const expr = listify(text); // Tokenize and listify here
+        const expr = listify(text, true);
         // A valid board file is exactly one root expression. More than one
         // top-level expression means the sexpr is unbalanced (typically a
         // missing "(" or an extra ")"), which otherwise surfaces as a very
@@ -812,7 +831,28 @@ export class BoardParser {
         }
         const root = expr[0] as List;
 
-        normalizeNamedNets(root);
+        const version = findProperty(root, "version")?.[1];
+        const netTable = new NetTable(
+            (typeof version === "number" ? version : 20201115) < 20210606,
+        );
+        for (const entry of root) {
+            if (Array.isArray(entry) && entry[0] === "net") {
+                netTable.registerLegacy(parseNet(entry));
+            }
+        }
+
+        const copperLayers = new Set<string>();
+        const layerEntries = findProperty(root, "layers");
+        for (const entry of layerEntries?.slice(1) ?? []) {
+            if (!Array.isArray(entry)) {
+                continue;
+            }
+            const layer = parseLayer(entry);
+            if (["signal", "power", "mixed", "jumper"].includes(layer.type)) {
+                copperLayers.add(layer.canonical_name);
+            }
+        }
+
         const board = parse_expr(
             root,
             P.start("kicad_pcb"),
@@ -836,21 +876,22 @@ export class BoardParser {
             }),
             P.list("layers", T.item(parseLayer)),
             P.collection("nets", "net", T.item(parseNet)),
-            P.collection("footprints", "footprint", T.item(parseFootprint)),
-            P.collection("footprints", "module", T.item(parseFootprint)), // Support legacy module
-            P.collection("zones", "zone", T.item(parseZone)),
-            P.collection("segments", "segment", T.item(parseLineSegment)),
-            P.collection("segments", "arc", T.item(parseArcSegment)),
-            P.collection("vias", "via", T.item(parseVia)),
-            P.collection("drawings", "gr_line", T.item(parse_gr_Line)),
-            P.collection("drawings", "gr_circle", T.item(parse_gr_Circle)),
-            P.collection("drawings", "gr_arc", T.item(parse_gr_Arc)),
-            P.collection("drawings", "gr_poly", T.item(parse_gr_poly)),
-            P.collection("drawings", "gr_rect", T.item(parse_gr_Rect)),
+            P.collection("footprints", "footprint", T.item(parseFootprint, netTable, copperLayers)),
+            P.collection("footprints", "module", T.item(parseFootprint, netTable, copperLayers)),
+            P.collection("zones", "zone", T.item(parseZone, netTable, copperLayers)),
+            P.collection("segments", "segment", T.item(parseLineSegment, netTable)),
+            P.collection("segments", "arc", T.item(parseArcSegment, netTable)),
+            P.collection("vias", "via", T.item(parseVia, netTable)),
+            graphicCollection("gr_line", parse_gr_Line, netTable, copperLayers),
+            graphicCollection("gr_circle", parse_gr_Circle, netTable, copperLayers),
+            graphicCollection("gr_arc", parse_gr_Arc, netTable, copperLayers),
+            graphicCollection("gr_poly", parse_gr_poly, netTable, copperLayers),
+            graphicCollection("gr_rect", parse_gr_Rect, netTable, copperLayers),
             P.collection("drawings", "gr_text", T.item(parseGrText)),
             P.collection("drawings", "dimension", T.item(parseDimension)),
             P.collection("groups", "group", T.item(parseGroup)),
         ) as unknown as B.I_KicadPCB;
+        board.nets = netTable.values();
         board.segments ??= [];
         board.vias ??= [];
         return board;

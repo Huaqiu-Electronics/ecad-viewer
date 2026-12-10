@@ -16,6 +16,7 @@ export class Token {
     constructor(
         public type: symbol,
         public value: any = null,
+        public raw?: string,
     ) {}
 }
 
@@ -82,18 +83,104 @@ enum State {
     hex,
 }
 
-export function* tokenize(input: string) {
+// Decode network names once, including KiCad's UTF-8 byte escapes.
+function decodeNetName(value: string): string {
+    if (!value.includes("\\")) {
+        return value;
+    }
+
+    const escapes: Record<string, string> = {
+        '"': '"',
+        "\\": "\\",
+        a: "\x07",
+        b: "\b",
+        f: "\f",
+        n: "\n",
+        r: "\r",
+        t: "\t",
+        v: "\v",
+    };
+    // Escapes never expand the original UTF-8 byte length. Decode in place.
+    const bytes = new TextEncoder().encode(value);
+    let write = 0;
+
+    for (let read = 0; read < bytes.length; read++) {
+        const byte = bytes[read]!;
+        if (byte !== 0x5c) {
+            bytes[write++] = byte;
+            continue;
+        }
+
+        const next = String.fromCharCode(bytes[read + 1] ?? 0);
+        const escaped = escapes[next];
+        if (escaped !== undefined) {
+            bytes[write++] = escaped.charCodeAt(0);
+            read++;
+            continue;
+        }
+
+        const tail = String.fromCharCode(...bytes.subarray(read + 1, read + 4));
+        const match = /^(?:x([0-9a-fA-F]{0,2})|([0-7]{1,3}))/.exec(tail);
+        if (match) {
+            const [, hex, octal] = match;
+            bytes[write++] = hex !== undefined
+                ? (hex ? parseInt(hex, 16) : 0x78)
+                : parseInt(octal!, 8);
+            read += match[0].length;
+        } else {
+            bytes[write++] = byte;
+        }
+    }
+
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, write));
+}
+
+
+export function* tokenize(input: string, preserveNetNames = false) {
     const open_token = new Token(Token.OPEN);
     const close_token = new Token(Token.CLOSE);
     let state: State = State.none;
     let start_idx = 0;
     let escaping = false;
+    // Preserve bare network names without changing the general tokenizer.
+    const bareNetName = /\([ \t\r\n]*(net|net_name)[ \t\r\n]+([^ \t\r\n()"]+)(?=[ \t\r\n)])/y;
+    const legacyNetName = /[ \t\r\n]+([^ \t\r\n()"]+)(?=[ \t\r\n]*\))/y;
+    const decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    let netNameStart = -1;
+    let netNameEnd = -1;
+    let numericNetReference = false;
+
 
     for (let i = 0; i < input.length + 1; i++) {
         const c: string = i < input.length ? input[i]! : EOF;
 
         if (state == State.none) {
-            if (c === "(") {
+            if (i === netNameStart) {
+                const value = input.substring(netNameStart, netNameEnd);
+                i = netNameEnd - 1;
+                if (numericNetReference) {
+                    yield new Token(Token.NUMBER, parseInt(value, 10) || 0);
+                    legacyNetName.lastIndex = netNameEnd;
+                    const match = legacyNetName.exec(input);
+                    if (match) {
+                        netNameEnd = legacyNetName.lastIndex;
+                        netNameStart = netNameEnd - match[1]!.length;
+                        numericNetReference = false;
+                    }
+                } else {
+                    yield new Token(Token.ATOM, value);
+                }
+                continue;
+            } else if (c === "(") {
+                if (preserveNetNames) {
+                    bareNetName.lastIndex = i;
+                    const match = bareNetName.exec(input);
+                    if (match) {
+                        netNameEnd = bareNetName.lastIndex;
+                        netNameStart = netNameEnd - match[2]!.length;
+                        numericNetReference = match[1] === "net" && decimalNumber.test(match[2]!);
+                    }
+                }
                 yield open_token;
                 continue;
             } else if (c === ")") {
@@ -196,13 +283,14 @@ export function* tokenize(input: string) {
             }
         } else if (state == State.string) {
             if (!escaping && c === '"') {
+                const raw = input.substring((start_idx ?? 0) + 1, i);
                 yield new Token(
                     Token.STRING,
-                    input
-                        .substring((start_idx ?? 0) + 1, i)
+                    raw
                         .replaceAll("\\n", "\n")
                         .replaceAll("\\\\", "\\")
                         .replaceAll("\\\"", "\""),
+                    preserveNetNames ? raw : undefined,
                 );
                 state = State.none;
                 escaping = false;
@@ -227,9 +315,14 @@ export function* tokenize(input: string) {
 
 export type List = (string | number | List)[];
 
-function* listify_tokens(tokens: Generator<Token>): Generator<List> {
+function* listify_tokens(
+    tokens: Generator<Token>,
+    preserveNetNames: boolean,
+): Generator<List[number]> {
     let token;
     let it;
+    let tag: string | undefined;
+    let position = 0;
 
     while (true) {
         it = tokens.next();
@@ -239,19 +332,31 @@ function* listify_tokens(tokens: Generator<Token>): Generator<List> {
             case Token.ATOM:
             case Token.STRING:
             case Token.NUMBER:
-                yield token.value;
+                if (position === 0 && typeof token.value === "string") {
+                    tag = token.value;
+                }
+                const isNetName =
+                    (tag === "net" &&
+                        (position === 2 || (position === 1 && token.type === Token.STRING))) ||
+                    (tag === "net_name" && position === 1);
+                if (preserveNetNames && isNetName && token.type === Token.STRING && token.raw !== undefined) {
+                    yield decodeNetName(token.raw);
+                } else {
+                    yield token.value;
+                }
                 break;
             case Token.OPEN:
-                yield Array.from(listify_tokens(tokens)) as any;
+                yield Array.from(listify_tokens(tokens, preserveNetNames));
                 break;
             case Token.CLOSE:
             case undefined:
                 return;
         }
+        position++;
     }
 }
 
-export function listify(src: string): List {
-    const tokens = tokenize(src);
-    return Array.from(listify_tokens(tokens));
+export function listify(src: string, preserveNetNames = false): List {
+    const tokens = tokenize(src, preserveNetNames);
+    return Array.from(listify_tokens(tokens, preserveNetNames));
 }

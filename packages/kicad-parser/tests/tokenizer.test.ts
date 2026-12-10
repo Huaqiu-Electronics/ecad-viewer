@@ -92,6 +92,61 @@ describe("tokenizer / listify", () => {
         });
     });
 
+    it("仅在 PCB 网络名称位置使用新的反转义规则", () => {
+        const src = String.raw`(gr_text "A\\nB")`;
+        const net = String.raw`"A\\nB"`;
+        expect(listify(src, true)).toEqual(listify(src));
+        expect(listify(`(net 1 ${net})`, true)).toEqual([["net", 1, "A\\nB"]]);
+        expect(listify(`(net ${net})`, true)).toEqual([["net", "A\\nB"]]);
+        expect(listify(`(net_name ${net})`, true)).toEqual([["net_name", "A\\nB"]]);
+    });
+
+    it("只在旧式网络名称位置保留特殊字符及数字原文", () => {
+        expect(listify("(net 1 /A|B)", true)).toEqual([["net", 1, "/A|B"]]);
+        expect(listify("(net 2 001)", true)).toEqual([["net", 2, "001"]]);
+        expect(listify("(net_name 中文)", true)).toEqual([["net_name", "中文"]]);
+        expect(listify("(net 1)", true)).toEqual([["net", 1]]);
+        expect(listify("(a|b)", true)).toEqual(listify("(a|b)"));
+        expect(listify("(a +12)", true)).toEqual(listify("(a +12)"));
+        expect(listify('(gr_text "(net 1 /A|B)")', true)).toEqual(
+            listify('(gr_text "(net 1 /A|B)")'),
+        );
+        expect(() => listify("(a 中文)", true)).toThrow();
+        expect(() => listify("(a 10µ)", true)).toThrow();
+    });
+
+    it("仅在 PCB net 引用位置区分符号名与数字编号", () => {
+        expect(listify("(net 0x10)", true)).toEqual([["net", "0x10"]]);
+        expect(listify("(net 中文)", true)).toEqual([["net", "中文"]]);
+        expect(listify("(net ~EN)", true)).toEqual([["net", "~EN"]]);
+        expect(listify("(net /A|B)", true)).toEqual([["net", "/A|B"]]);
+        expect(listify("( net _EN )", true)).toEqual([["net", "_EN"]]);
+        expect(listify("(net 16)", true)).toEqual([["net", 16]]);
+        expect(listify("(net +16)", true)).toEqual([["net", 16]]);
+        expect(listify("(net 1e2)", true)).toEqual([["net", 1]]);
+        expect(listify("(net 16.5)", true)).toEqual([["net", 16]]);
+
+        expect(listify('(net "16")', true)).toEqual([["net", "16"]]);
+        expect(listify("(net 1 001)", true)).toEqual([["net", 1, "001"]]);
+        expect(listify("(a 0x10)", true)).toEqual(listify("(a 0x10)"));
+        expect(listify("(a /A|B)", true)).toEqual(listify("(a /A|B)"));
+        expect(() => listify("(a ~EN)", true)).toThrow();
+    });
+
+    it("单参数与双参数网络使用相同的十进制编号解析规则", () => {
+        for (const [reference, code] of [["1e2", 1], ["16.5", 16], ["+16", 16], [".5", 0], ["-1e2", -1]] as const) {
+            expect(listify(`(net ${reference})`, true)).toEqual([["net", code]]);
+            expect(listify(`(net ${reference} "GND")`, true)).toEqual([["net", code, "GND"]]);
+            expect(listify(`(net ${reference} GND)`, true)).toEqual([["net", code, "GND"]]);
+            expect(listify(`(net ${reference} 001)`, true)).toEqual([["net", code, "001"]]);
+        }
+        expect(listify('(net "1e2")', true)).toEqual([["net", "1e2"]]);
+        expect(listify("(net 0x10)", true)).toEqual([["net", "0x10"]]);
+        expect(listify("(net 1e2 /A|B)", true)).toEqual([["net", 1, "/A|B"]]);
+        expect(listify("(a 1e2)", true)).toEqual(listify("(a 1e2)"));
+        expect(listify("(a 16.5)", true)).toEqual(listify("(a 16.5)"));
+    });
+
     describe("已知宽松行为（锁定现状，避免将来被无意修改）", () => {
         it("单独的 . 会产出 NaN（与单独的 - / + 行为一致）", () => {
             expectNaN(firstArg("(a .)"));

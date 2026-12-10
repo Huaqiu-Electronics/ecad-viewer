@@ -70,6 +70,21 @@ function padGeometry(pad: Pad, footprintMatrix: Matrix3, painter: BoardPainter):
         bounds = { points: [origin], radius: pad.size.x / 2 };
     } else if (shape === "oval") {
         bounds = ovalBounds(offset, pad.size.x, pad.size.y);
+    } else if (shape === "trapezoid") {
+        const radius = Math.min(pad.size.x, pad.size.y) * (pad.roundrect_rratio ?? 0);
+        const halfWidth = pad.size.x / 2 - radius;
+        const halfHeight = pad.size.y / 2 - radius;
+        const deltaX = (pad.rect_delta?.x ?? 0) / 2;
+        const deltaY = (pad.rect_delta?.y ?? 0) / 2;
+        bounds = {
+            points: [
+                new Vec2(-halfWidth - deltaY, halfHeight + deltaX),
+                new Vec2(halfWidth + deltaY, halfHeight - deltaX),
+                new Vec2(halfWidth - deltaY, -halfHeight + deltaX),
+                new Vec2(-halfWidth + deltaY, -halfHeight - deltaX),
+            ],
+            radius,
+        };
     } else {
         bounds = { points: corners(new BBox(-pad.size.x / 2, -pad.size.y / 2, pad.size.x, pad.size.y)), radius: 0 };
     }

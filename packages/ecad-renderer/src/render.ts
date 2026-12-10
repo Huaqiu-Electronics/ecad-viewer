@@ -119,7 +119,7 @@ export async function renderPcb(
         canvas,
         options.interactive ?? Boolean(options.selection),
         themes.default.board,
-        renderModel,
+        pcb.vias,
     );
     const rendered = await mount(viewer, document as never, canvas);
     const selection = options.selection && viewer.enableSelection(document, pcb, options.selection);
