@@ -51,6 +51,35 @@ export type PcbViaItem = SelectionItem<"pcb-via", boardProto.I_Via>;
 export type PcbSelectionItem = PcbFootprintItem | PcbTrackItem | PcbPadItem | PcbViaItem;
 export type PcbSelectionKind = PcbSelectionItem["kind"];
 
+/** A placed symbol: the schematic counterpart of a PCB footprint. */
+export interface SchematicSymbolItem extends SelectionItem<"sch-symbol", schematicProto.I_SchematicSymbol> {
+    readonly reference: string;
+    readonly value: string;
+}
+export type SchematicWireItem = SelectionItem<"sch-wire", schematicProto.I_Wire>;
+export type SchematicBusItem = SelectionItem<"sch-bus", schematicProto.I_Bus>;
+export type SchematicLabelItem = SelectionItem<
+    "sch-label",
+    schematicProto.I_NetLabel | schematicProto.I_GlobalLabel | schematicProto.I_HierarchicalLabel
+> & {
+    readonly text: string;
+};
+export type SchematicJunctionItem = SelectionItem<"sch-junction", schematicProto.I_Junction>;
+export type SchematicNoConnectItem = SelectionItem<"sch-no-connect", schematicProto.I_NoConnect>;
+export interface SchematicSheetItem extends SelectionItem<"sch-sheet", schematicProto.I_SchematicSheet> {
+    readonly name: string;
+    readonly sheetFile?: string;
+}
+export type SchematicSelectionItem =
+    | SchematicSymbolItem
+    | SchematicWireItem
+    | SchematicBusItem
+    | SchematicLabelItem
+    | SchematicJunctionItem
+    | SchematicNoConnectItem
+    | SchematicSheetItem;
+export type SchematicSelectionKind = SchematicSelectionItem["kind"];
+
 export type RendererSelectionOperation<Item extends EntityRef> =
     | { readonly mode: "replace" | "add"; readonly items: readonly Item[] }
     | { readonly mode: "remove"; readonly items: readonly EntityRef<Item["kind"]>[] };
@@ -76,10 +105,20 @@ export interface PcbRenderOptions extends RenderOptions {
     };
 }
 
+export interface SchematicRenderOptions extends RenderOptions {
+    selection?: {
+        onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
+    };
+}
+
 export interface RenderResult<TViewer = unknown> {
     canvas: HTMLCanvasElement;
     viewer: TViewer;
     dispose(): void;
+}
+
+export interface SchematicRenderResult<TViewer = unknown> extends RenderResult<TViewer> {
+    selection?: RendererSelection<SchematicSelectionItem>;
 }
 
 /**

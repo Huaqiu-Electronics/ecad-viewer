@@ -4,9 +4,17 @@ import { NewStrokeGlyph } from "../../ecad-viewer-app/src/kicad/text/newstroke-g
 import themes from "../../ecad-viewer-app/src/kicanvas/themes";
 import { RoutingBoardViewer } from "./routing-preview";
 import { SchematicViewer } from "../../ecad-viewer-app/src/viewers/schematic/viewer";
+import { SchematicSelectionViewer } from "./schematic-selection";
 import { glyph_data } from "../../ecad-viewer-app/src/glyph";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
-import type { PcbRenderOptions, PcbRenderResult, RenderOptions, RenderResult } from "./types";
+import type {
+    PcbRenderOptions,
+    PcbRenderResult,
+    RenderOptions,
+    RenderResult,
+    SchematicRenderOptions,
+    SchematicRenderResult,
+} from "./types";
 
 /**
  * The standalone renderer always bundles the full NewStroke glyph table
@@ -86,19 +94,26 @@ async function mount<
 
 export async function renderSchematic(
     schematic: schematicProto.I_KicadSch,
-    options: RenderOptions = {},
-): Promise<RenderResult<SchematicViewer>> {
+    options: SchematicRenderOptions = {},
+): Promise<SchematicRenderResult<SchematicViewer>> {
     const canvas = target(options);
     const document = new KicadSch("schematic.kicad_sch", schematic);
-    return mount(
-        new SchematicViewer(
-            canvas,
-            options.interactive ?? false,
-            themes.default.schematic,
-        ),
+    // Selection needs the viewer's pointer handling, so it implies interaction.
+    const interactive = options.interactive ?? Boolean(options.selection);
+    const selectable = options.selection
+        ? new SchematicSelectionViewer(canvas, interactive, themes.default.schematic)
+        : undefined;
+    const rendered = await mount(
+        selectable ?? new SchematicViewer(canvas, interactive, themes.default.schematic),
         document as never,
         canvas,
     );
+    // The painter fills each layer's item bounding boxes while loading, so the
+    // selection must be attached after the first paint.
+    const selection = selectable && options.selection
+        ? selectable.enableSelection(document, schematic, options.selection)
+        : undefined;
+    return { ...rendered, selection };
 }
 
 export async function renderPcb(

@@ -9,7 +9,7 @@ import { createSelectionCrossingTest } from "./pcb-selection-crossing";
 import { footprintBounds, matchesSelection, pcbObjectGeometry, selectionGeometry, visibleBounds } from "./pcb-selection-geometry";
 import type { SelectionGeometry } from "./pcb-selection-geometry";
 import { formatFootprintLayer, footprintLayersAt } from "./pcb-selection-layer-hits";
-import type { EntityRef, Pcb, PcbFootprintItem, PcbRenderOptions, PcbSelectionItem, PcbSelectionKind, RendererSelection } from "./types";
+import type { EntityRef, Pcb, PcbFootprintItem, PcbRenderOptions, PcbSelectionItem, PcbSelectionKind, RendererSelection, RendererSelectionOperation } from "./types";
 
 type SelectionRef = EntityRef<PcbSelectionKind>;
 type Entry =
@@ -129,7 +129,10 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         const canvas = viewer.canvas;
         this.#window = canvas.ownerDocument.defaultView ?? window;
         this.#overlay = canvas.ownerDocument.createElement("canvas");
-        this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block";
+        // The overlay is itself a <canvas>: reset paint-affecting properties so a
+        // host stylesheet rule (e.g. `canvas { background: ... }`) cannot cover the
+        // viewer canvas underneath it.
+        this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block;background:transparent;border:0;outline:0;box-shadow:none";
         this.#overlay.setAttribute("aria-hidden", "true");
         this.#overlay.dataset.pcbSelectionOverlay = "";
         canvas.after(this.#overlay);
@@ -442,13 +445,39 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     };
 
     #commit(items: readonly PcbSelectionItem[], event: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">): void {
-        if (event.shiftKey && (event.ctrlKey || event.metaKey)) {
-            if (items.length > 0) {
-                this.options.onCommit({ mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) });
-            }
+        const remove = event.shiftKey && (event.ctrlKey || event.metaKey);
+        if (remove && items.length === 0) {
             return;
         }
-        this.options.onCommit({ mode: event.shiftKey ? "add" : "replace", items });
+        const operation: RendererSelectionOperation<PcbSelectionItem> = remove
+            ? { mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) }
+            : { mode: event.shiftKey ? "add" : "replace", items };
+        this.#applyLocally(operation);
+        this.options.onCommit(operation);
+    }
+
+    /**
+     * Highlight what was just committed instead of waiting for the host to
+     * echo it back through `applySelection()`; a host that only listens to
+     * `onCommit` still gets its selection drawn. An explicit
+     * `applySelection()` call afterwards keeps the last word.
+     */
+    #applyLocally(operation: RendererSelectionOperation<PcbSelectionItem>): void {
+        const refs = (operation.items as readonly SelectionRef[]).map(selectionKey);
+        switch (operation.mode) {
+            case "replace":
+                this.#selected = new Set(refs);
+                break;
+            case "add":
+                this.#selected = new Set([...this.#selected, ...refs]);
+                break;
+            case "remove": {
+                const removed = new Set(refs);
+                this.#selected = new Set([...this.#selected].filter((key) => !removed.has(key)));
+                break;
+            }
+        }
+        this.#schedule();
     }
 
     #chooseItem(candidates: readonly Entry[], screenPoint: Vec2, event: MouseEvent): void {

@@ -1,2 +1,21 @@
 export { renderSchematic } from "./render";
-export type { Schematic, RenderOptions, RenderResult } from "./types";
+export type {
+    EntityRef,
+    RenderOptions,
+    RenderResult,
+    RendererSelection,
+    RendererSelectionOperation,
+    Schematic,
+    SchematicBusItem,
+    SchematicJunctionItem,
+    SchematicLabelItem,
+    SchematicNoConnectItem,
+    SchematicRenderOptions,
+    SchematicRenderResult,
+    SchematicSelectionItem,
+    SchematicSelectionKind,
+    SchematicSheetItem,
+    SchematicSymbolItem,
+    SchematicWireItem,
+    SelectionItem,
+} from "./types";

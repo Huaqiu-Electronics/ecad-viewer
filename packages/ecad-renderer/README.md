@@ -55,6 +55,37 @@ exports the stable request/response protocol and worker asset, while direct
 render methods remain the compatible browser path until the upstream renderer
 supports an `OffscreenCanvas` target.
 
+## Selection
+
+`renderSchematic` and `renderPcb` both take an optional `selection` callback that
+turns on click and drag-box selection over the rendered document:
+
+```ts
+const result = await renderSchematic(schematicPod, {
+    container: stage,
+    selection: {
+        onCommit(operation) {
+            // { mode: "replace" | "add" | "remove", items: [{ kind, id }, ...] }
+        },
+    },
+});
+
+// The returned handle drives the same selection from code.
+result.selection.applySelection([{ kind: "sch-symbol", id: "a1b2..." }]);
+result.selection.setBoxSelectionKinds(["sch-symbol"]);
+```
+
+Schematic items are `sch-symbol`, `sch-wire`, `sch-bus`, `sch-label`,
+`sch-junction`, `sch-no-connect`, and `sch-sheet`; each carries the parser POD as
+`data` plus the fields a tooltip or inspector needs (`reference`/`value`,
+`text`, `name`/`sheetFile`). Clicking picks the most specific item under the
+pointer; dragging left-to-right keeps fully enclosed items, right-to-left takes
+everything the box touches, shift adds, shift+ctrl (or shift+cmd) removes, and
+Escape cancels a drag. Items on hidden schematic layers are not selectable.
+
+Passing `selection` implies `interactive: true`, and the multi-item selection
+replaces the viewer's built-in single-item click highlight while it is attached.
+
 ## Mini integration example
 
 `npm run example:mini` builds `examples/mini-integration/build`. Serve that

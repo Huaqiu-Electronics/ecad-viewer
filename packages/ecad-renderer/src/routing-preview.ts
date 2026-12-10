@@ -74,7 +74,10 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
         if (!this.#overlay) {
             this.#indexFixedCopper();
             this.#overlay = this.canvas.ownerDocument.createElement("canvas");
-            this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block";
+            // The overlay is itself a <canvas>: reset paint-affecting properties so a
+            // host stylesheet rule (e.g. `canvas { background: ... }`) cannot cover the
+            // viewer canvas underneath it.
+            this.#overlay.style.cssText = "position:absolute;pointer-events:none;display:block;background:transparent;border:0;outline:0;box-shadow:none";
             this.#overlay.setAttribute("aria-hidden", "true");
             this.canvas.after(this.#overlay);
         }

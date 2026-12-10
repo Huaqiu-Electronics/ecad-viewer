@@ -1104,15 +1104,23 @@ export class Footprint implements BoardNode {
                 this.at.position.y,
             ).rotate_self(Angle.deg_to_rad(this.at.rotation));
 
-            // Pads are part of a footprint's visible geometry. Including them
-            // here lets a standalone footprint viewer fit the complete asset,
-            // rather than clipping pads beyond the fabrication outline.
-            for (const item of [...this.drawings, ...this.pads]) {
+            // Drawings are stored in footprint coordinates, so bring them into
+            // board space here.
+            for (const item of this.drawings) {
                 if (item instanceof FpText) {
                     continue;
                 }
 
                 bbox = BBox.combine([bbox, item.bbox.transform(matrix)]);
+            }
+
+            // Pads are part of a footprint's visible geometry. Including them
+            // here lets a standalone footprint viewer fit the complete asset,
+            // rather than clipping pads beyond the fabrication outline.
+            // `Pad.bbox` already places itself in board coordinates, so it must
+            // not go through `matrix` a second time.
+            for (const pad of this.pads) {
+                bbox = BBox.combine([bbox, pad.bbox]);
             }
 
             bbox.context = this;
