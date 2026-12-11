@@ -14,7 +14,9 @@ const { outputFiles } = await build({
             export { default as themes } from "../ecad-viewer-app/src/kicanvas/themes";
             export { LayerSet } from "../ecad-viewer-app/src/viewers/schematic/layers";
             export { SchematicPainter } from "../ecad-viewer-app/src/viewers/schematic/painter";
-            export { SchematicSelection } from "./src/schematic-selection";
+            export { SchematicSelection, SchematicSelectionViewer } from "./src/schematic-selection";
+            export { renderSchematic } from "./src/render";
+            export { schematicPreviewController, toSchematicPreviewOperation } from "./src/schematic-preview-selection";
         `,
         resolveDir: packageDir,
     },
@@ -28,7 +30,8 @@ const { outputFiles } = await build({
 // The viewer bundle reads `window.location` at module load.
 globalThis.window ??= { location: { search: "" }, addEventListener() {}, removeEventListener() {} };
 globalThis.document ??= { createElement: () => ({ getContext: () => null }) };
-const { SchematicParser, Camera2, Vec2, NullRenderer, KicadSch, themes, LayerSet, SchematicPainter, SchematicSelection } =
+const { SchematicParser, Camera2, Vec2, NullRenderer, KicadSch, themes, LayerSet, SchematicPainter, SchematicSelection,
+    renderSchematic, SchematicSelectionViewer, schematicPreviewController, toSchematicPreviewOperation } =
     await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 const source = `(kicad_sch (version 20231120) (generator eeschema) (uuid "root-uuid") (paper "A4")
@@ -61,7 +64,9 @@ function createRecordingContext() {
     const context = { calls: [] };
     return new Proxy(context, {
         get(target, property) {
-            if (property in target) return target[property];
+            if (property in target) {
+                return target[property];
+            }
             return (...args) => {
                 target.calls.push([property, ...args]);
             };
@@ -112,9 +117,11 @@ function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(40
         releasePointerCapture() {},
     });
     const operations = [];
+    const dragStarts = [];
     const viewer = { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} };
     const selection = new SchematicSelection(viewer, schematic, original, painter, {
         onCommit: (operation) => operations.push(operation),
+        onDragStart: () => dragStarts.push(operations.length),
     }, true);
 
     const screen = (x, y) => camera.world_to_screen(new Vec2(x, y));
@@ -154,7 +161,7 @@ function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(40
         selection.draw();
         return overlay.calls.map(([name]) => name);
     };
-    return { layers, selection, drag, click, pointer, escape, operations, paintOverlay };
+    return { canvas, layers, schematic, selection, drag, click, pointer, escape, operations, dragStarts, paintOverlay };
 }
 
 test("a click commits the most specific item under the pointer", () => {
@@ -342,4 +349,119 @@ test("a committed selection is painted instead of waiting for the host to echo i
     } finally {
         selection.dispose();
     }
+});
+
+test("the DSH bridge preserves native IDs and exposes symbol details alongside the old raw object", () => {
+    const source = '(kicad_sch (version 20250114) (uuid "sheet") ' +
+        '  (lib_symbols ' +
+        '    (symbol "Custom_Dual" ' +
+        '      (symbol "Dual_0_0" (pin power_in line (at 0 -4 90) (length 1) (name "VCC") (number "4"))) ' +
+        '      (symbol "Dual_1_1" (pin output line (at 0 0 0) (length 1) (name "OUT_A") (number "1"))) ' +
+        '      (symbol "Dual_2_1" (pin passive line (at 0 0 0) (length 1) (name "NORMAL") (number "7"))) ' +
+        '      (symbol "Dual_2_2" (pin input line (at 0 0 0) (length 1) (name "IN_B") (number "7") ' +
+        '        (alternate "CLK" output line))))) ' +
+        '  (symbol (lib_name "Custom_Dual") (lib_id "Test:Dual") (at 100 60 0) (unit 2) (convert 2) (uuid "native-r1") ' +
+        '    (property "Reference" "U1" (at 102 59 0)) (property "Value" "Dual IC" (at 102 61 0)) ' +
+        '    (property "Footprint" "Package_SO:SOIC-8") ' +
+        '    (pin "4") (pin "7" (alternate "CLK"))))';
+    const { drag, dragStarts, escape, operations, pointer, schematic, selection } = mountHarness(source);
+    const bridge = schematicPreviewController(selection, schematic, () => undefined);
+    const ref = { kind: "schematic-symbol", id: "native-r1" };
+    const expected = {
+        ...ref,
+        reference: "U1",
+        data: {
+            value: "Dual IC",
+            libraryId: "Test:Dual",
+            footprint: "Package_SO:SOIC-8",
+            pins: [
+                { number: "4", name: "VCC", electricalType: "power_in" },
+                { number: "7", name: "CLK", electricalType: "output" },
+            ],
+        },
+    };
+    try {
+        const selected = drag([80, 40], [125, 80]);
+        assert.equal(selected.items[0].kind, "sch-symbol");
+        assert.equal(selected.items[0].data.uuid, ref.id);
+        assert.equal(selected.items[0].value, "Dual IC");
+        assert.deepEqual(toSchematicPreviewOperation(selected, schematic, undefined),
+            { mode: "replace", items: [expected] });
+        assert.deepEqual(bridge.readItem(ref), expected);
+        assert.deepEqual(bridge.listItems(), [expected]);
+
+        const removed = drag([80, 40], [125, 80], { shiftKey: true, ctrlKey: true });
+        assert.deepEqual(toSchematicPreviewOperation(removed, schematic, undefined), { mode: "remove", items: [ref] });
+        pointer("pointerdown", 80, 40);
+        pointer("pointermove", 125, 80);
+        escape();
+        pointer("pointerup", 125, 80);
+        assert.deepEqual(dragStarts, [0, 1, 2]);
+        assert.equal(operations.length, 2);
+    } finally {
+        selection.dispose();
+    }
+});
+
+function mockSchematicMount(t) {
+    const camera = new Camera2(new Vec2(400, 400), new Vec2(100, 60), 4);
+    const { canvas, selection } = mountHarness(source, camera);
+    selection.dispose();
+    canvas.parentElement = {};
+
+    t.mock.method(SchematicSelectionViewer.prototype, "setup", async () => {});
+    t.mock.method(SchematicSelectionViewer.prototype, "load", async function (document) {
+        const theme = themes.default.schematic;
+        this.layers = new LayerSet(theme);
+        this.painter = new SchematicPainter(new NullRenderer(), this.layers, theme);
+        this.painter.paint(document);
+        this.viewport = { camera };
+        this.loaded.open();
+    });
+
+    return { canvas, camera };
+}
+
+test("the 0.2.8 renderSchematic options deliver raw schematic objects to onCommit", async (t) => {
+    const { canvas, camera } = mockSchematicMount(t);
+    const commits = [];
+    const model = new SchematicParser().parse(source);
+    const rendered = await renderSchematic(model, {
+        canvas,
+        selection: { onCommit: (operation) => commits.push(operation) },
+    });
+    t.after(() => rendered.dispose());
+
+    assert.equal(rendered.viewer.interactive, true);
+    assert.strictEqual(rendered.selection.readItem({ kind: "sch-symbol", id: "sym-1" }).data, model.symbols[0]);
+    const point = camera.world_to_screen(new Vec2(100, 60));
+    rendered.viewer.on_click(new Vec2(100, 60), { button: 0, clientX: point.x, clientY: point.y });
+    const { items, mode } = commits[0];
+    assert.equal(mode, "replace");
+    assert.equal(items[0].kind, "sch-symbol");
+    assert.equal(items[0].value, "10k");
+    assert.strictEqual(items[0].data, model.symbols[0]);
+});
+
+test("DSH symbol selection leaves the original schematic sheet click available", async (t) => {
+    const { canvas, camera } = mockSchematicMount(t);
+    const document = Object.assign(new EventTarget(), canvas.ownerDocument);
+    document.defaultView.CustomEvent = CustomEvent;
+    canvas.ownerDocument = document;
+
+    const operations = [];
+    document.addEventListener("ecad-viewer:selection-v1", ({ detail }) => {
+        detail.connect({ onMount() {}, onCommit: (operation) => operations.push(operation) });
+    });
+    const model = new SchematicParser().parse(source);
+    const rendered = await renderSchematic(model, { canvas, interactive: true });
+    t.after(() => rendered.dispose());
+    t.mock.method(rendered.viewer, "paint_selected", () => {});
+    const sheets = [];
+    rendered.viewer.addEventListener("kicanvas:select", ({ detail }) => sheets.push(detail.item?.sheetfile));
+    const pointer = new Vec2(165, 100);
+    const screen = camera.world_to_screen(pointer);
+    rendered.viewer.on_click(pointer, { button: 0, clientX: screen.x, clientY: screen.y });
+    assert.deepEqual(sheets, ["power.kicad_sch"]);
+    assert.deepEqual(operations, []);
 });

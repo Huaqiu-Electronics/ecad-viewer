@@ -1,5 +1,5 @@
 import type { schematicProto } from "@huaqiu/kicad-sexpr-parser";
-import { renderSchematic } from "./render";
+import { renderSchematicDocument } from "./render";
 import type { RenderOptions } from "./types";
 
 /**
@@ -50,7 +50,7 @@ export function renderSymbol(symbol: schematicProto.I_LibSymbol, options: Render
         alternate: "",
     }));
 
-    return renderSchematic({
+    return renderSchematicDocument({
         version: 20231120,
         uuid: "ecad-renderer-symbol",
         generator_version: "ecad-renderer",
@@ -75,6 +75,6 @@ export function renderSymbol(symbol: schematicProto.I_LibSymbol, options: Render
             instances: { projects: [] },
         }], wires: [], buses: [], bus_entries: [], bus_aliases: [], junctions: [],
         net_labels: [], global_labels: [], hierarchical_labels: [], no_connects: [], drawings: [], images: [], tables: [], sheets: [],
-    }, options);
+    }, options, false);
 }
 export type { Symbol, RenderOptions, RenderResult } from "./types";

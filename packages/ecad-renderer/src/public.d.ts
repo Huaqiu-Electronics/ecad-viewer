@@ -4,19 +4,41 @@ export type Pcb = boardProto.I_KicadPCB;
 export type Footprint = boardProto.I_Footprint;
 export type Schematic = schematicProto.I_KicadSch;
 export type Symbol = schematicProto.I_LibSymbol;
-export interface RenderOptions { canvas?: HTMLCanvasElement; container?: HTMLElement; interactive?: boolean; }
+export interface RenderOptions { canvas?: HTMLCanvasElement; container?: HTMLElement; interactive?: boolean; filePath?: string; }
 export interface RenderResult<TViewer = unknown> { canvas: HTMLCanvasElement; viewer: TViewer; dispose(): void; }
+/** A PCB coordinate in millimeters. */
 export interface RoutingPoint { readonly x: number; readonly y: number; }
+/** Routing preview geometry; coordinates and physical dimensions use millimeters. */
 export interface RoutingSnapshot {
-    readonly traces: readonly { readonly layer: string; readonly width: number; readonly points: readonly RoutingPoint[] }[];
-    readonly vias: readonly { readonly layers: readonly string[]; readonly diameter: number; readonly position: RoutingPoint }[];
+    readonly traces: readonly {
+        /** Copper layer name used by the PCB Viewer. */
+        readonly layer: string;
+        /** Track width in millimeters. */
+        readonly width: number;
+        /** Ordered points along the trace, in PCB coordinates. */
+        readonly points: readonly RoutingPoint[];
+    }[];
+    readonly vias: readonly {
+        /** Copper layers connected by the via. */
+        readonly layers: readonly string[];
+        /** Via diameter in millimeters. */
+        readonly diameter: number;
+        /** Via center in PCB coordinates. */
+        readonly position: RoutingPoint;
+    }[];
 }
+/** Camera and layer state for preserving a PCB view. */
 export interface PcbViewState {
+    /** Camera center in PCB coordinates (millimeters). */
     readonly center: RoutingPoint;
+    /** Camera zoom factor. */
     readonly zoom: number;
+    /** Camera rotation in radians. */
     readonly rotation: number;
+    /** Layer visibility, keyed by Viewer layer name. */
     readonly layers: ReadonlyMap<string, boolean>;
 }
+
 export interface PcbRoutingPreview {
     setSnapshot(snapshot: RoutingSnapshot): void;
     captureView(): PcbViewState;
@@ -39,12 +61,45 @@ export interface PcbFootprintItem extends SelectionItem<"pcb-footprint", Footpri
     readonly value: string;
 }
 
-export type PcbTrackItem = SelectionItem<"pcb-track", boardProto.I_LineSegment | boardProto.I_ArcSegment>;
+export interface SchematicPin {
+    readonly number: string;
+    readonly name?: string;
+    readonly electricalType?: string;
+}
+
+export interface SchematicSymbolData {
+    readonly value?: string;
+    readonly libraryId?: string;
+    readonly footprint?: string;
+    readonly pins: readonly SchematicPin[];
+}
+
+export interface SchematicPreviewSymbolItem extends SelectionItem<"schematic-symbol", SchematicSymbolData> {
+    readonly reference: string;
+}
+
+export interface SchematicRenderOptions extends RenderOptions {
+    selection?: {
+        onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
+    };
+    /** KiCad hierarchy path for the currently rendered sheet instance. */
+    sheetPath?: string;
+}
+
+export interface SchematicRenderResult<TViewer = unknown> extends RenderResult<TViewer> {
+    selection?: RendererSelection<SchematicSelectionItem>;
+}
+
+export type PcbTrackItem = SelectionItem<"pcb-track", boardProto.I_LineSegment | boardProto.I_ArcSegment> & {
+    readonly netName?: string;
+};
 export type PcbPadItem = SelectionItem<"pcb-pad", boardProto.I_Pad> & {
     readonly footprintId: string;
     readonly reference: string;
 };
-export type PcbViaItem = SelectionItem<"pcb-via", boardProto.I_Via>;
+export type PcbViaItem = SelectionItem<"pcb-via", boardProto.I_Via> & {
+    readonly netName?: string;
+};
 export type PcbSelectionItem = PcbFootprintItem | PcbTrackItem | PcbPadItem | PcbViaItem;
 export type PcbSelectionKind = PcbSelectionItem["kind"];
 
@@ -83,20 +138,29 @@ export interface RendererSelection<Item extends EntityRef> {
     applySelection(items: readonly EntityRef<Item["kind"]>[]): void;
     readItem(ref: EntityRef<Item["kind"]>): Item | undefined;
     listItems(): readonly Item[];
+    setClickSelectionKinds?(kinds: readonly Item["kind"][]): void;
     setBoxSelectionKinds(kinds: readonly Item["kind"][]): void;
 }
+
+export type ViewerSelectionSource = Readonly<{
+    kind: "pcb" | "schematic" | "3d";
+    filePath?: string;
+    sheetPath?: string;
+}>;
+export interface ViewerSelectionHandlers<Item extends EntityRef> {
+    onCommit(operation: RendererSelectionOperation<Item>): void;
+    onDragStart?(): void;
+    onMount(controller: RendererSelection<Item>): void;
+}
+export interface ViewerSelectionRequest<Item extends EntityRef> {
+    readonly instanceId: object;
+    readonly source: ViewerSelectionSource;
+    readonly canvas: HTMLCanvasElement;
+    readonly signal: AbortSignal;
+    connect(handlers: ViewerSelectionHandlers<Item>): void;
+}
 export interface PcbRenderOptions extends RenderOptions {
-    selection?: {
-        onCommit(operation: RendererSelectionOperation<PcbSelectionItem>): void;
-    };
-}
-export interface SchematicRenderOptions extends RenderOptions {
-    selection?: {
-        onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
-    };
-}
-export interface SchematicRenderResult<TViewer = unknown> extends RenderResult<TViewer> {
-    selection?: RendererSelection<SchematicSelectionItem>;
+    selection?: Omit<ViewerSelectionHandlers<PcbSelectionItem>, "onMount">;
 }
 export type ProjectZipSource = string | URL | Blob | ArrayBuffer | Uint8Array | Response;
 export interface ProjectZipFile { filename: string; content: string; }

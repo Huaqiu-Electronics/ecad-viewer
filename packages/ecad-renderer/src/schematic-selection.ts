@@ -34,7 +34,7 @@ type Gesture = {
     pointer: Vec2;
     phase: "pressed" | "dragging";
 };
-type Options = NonNullable<SchematicRenderOptions["selection"]>;
+type Options = NonNullable<SchematicRenderOptions["selection"]> & { onDragStart?(): void };
 
 const DRAG_THRESHOLD = 5;
 const POINT_TOLERANCE = 3;
@@ -86,6 +86,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     readonly #overlay: HTMLCanvasElement;
     readonly #window: Window;
     #kinds = new Set<SchematicSelectionKind>(HIT_ORDER);
+    #clickKinds?: ReadonlySet<SchematicSelectionKind>;
     #selected = new Set<string>();
     #gesture?: Gesture;
     #suppressClick = false;
@@ -98,6 +99,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         private readonly painter: SchematicPainter,
         private readonly options: Options,
         interactive: boolean,
+        private readonly applyLocally = true,
     ) {
         for (const [index, data] of (original.symbols ?? []).entries()) {
             const symbol = sch.symbols.get(data.uuid);
@@ -214,26 +216,35 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         return [...this.#entries.values()].map(({ item }) => item);
     }
 
+    setClickSelectionKinds(kinds: readonly SchematicSelectionKind[]): void {
+        this.#clickKinds = new Set(kinds);
+    }
+
     setBoxSelectionKinds(kinds: readonly SchematicSelectionKind[]): void {
         this.#kinds = new Set(kinds);
         this.#schedule();
     }
 
-    click(event: MouseEvent): void {
+    click(event: MouseEvent, canClear?: () => boolean): boolean {
         if (this.viewer.commentModeEnabled || event.button !== 0) {
-            return;
+            return false;
         }
         // A box drag ends with a synthetic click; that gesture already committed.
         if (this.#suppressClick) {
             this.#suppressClick = false;
-            return;
+            return true;
         }
-        if (this.#kinds.size === 0) {
-            return;
+        const clickKinds = this.#clickKinds ?? this.#kinds;
+        if (clickKinds.size === 0) {
+            return false;
         }
         const point = this.#canvasPoint(new Vec2(event.clientX, event.clientY));
-        const best = this.#hits(new BBox(point.x, point.y), "point")[0];
+        const best = this.#hits(new BBox(point.x, point.y), "point", clickKinds)[0];
+        if (!best && canClear && !canClear()) {
+            return false;
+        }
         this.#commit(best ? [best.item] : [], event);
+        return true;
     }
 
     draw(): void {
@@ -324,11 +335,11 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         return BBox.from_corners(start.x, start.y, end.x, end.y);
     }
 
-    #hits(rectangle: BBox, mode: HitMode) {
+    #hits(rectangle: BBox, mode: HitMode, kinds: ReadonlySet<SchematicSelectionKind> = this.#kinds) {
         const camera = this.viewer.viewport.camera;
         const hits = [];
         for (const entry of this.#entries.values()) {
-            if (!this.#kinds.has(entry.item.kind)) {
+            if (!kinds.has(entry.item.kind)) {
                 continue;
             }
             const bounds = this.#screenBounds(entry, camera);
@@ -410,6 +421,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             gesture.phase = "dragging";
             this.viewer.canvas.setPointerCapture(event.pointerId);
             this.#suppressClick = true;
+            if (this.#kinds.size > 0) {
+                this.options.onDragStart?.();
+            }
         }
         if (gesture.phase === "dragging") {
             this.#schedule();
@@ -431,6 +445,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         const { rectangle, crossing } = this.#dragBox(gesture, this.viewer.viewport.camera);
         if (this.#kinds.size === 0) {
             return;
+        }
+        if (gesture.phase === "pressed") {
+            this.options.onDragStart?.();
         }
         this.#commit(this.#hits(rectangle, crossing ? "crossing" : "contained").map(({ item }) => item), event);
     };
@@ -472,7 +489,10 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         const operation: RendererSelectionOperation<SchematicSelectionItem> = remove
             ? { mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) }
             : { mode: event.shiftKey ? "add" : "replace", items };
-        this.#applyLocally(operation);
+        // A connected host applies accepted selections; hidden viewers must not re-highlight themselves.
+        if (this.applyLocally) {
+            this.#applyLocally(operation);
+        }
         this.options.onCommit(operation);
     }
 
@@ -512,9 +532,24 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
  */
 export class SchematicSelectionViewer extends SchematicViewer {
     #selection?: SchematicSelection;
+    #selectionLifetime?: AbortController;
 
-    enableSelection(sch: KicadSch, original: Schematic, options: Options): SchematicSelection {
-        this.#selection = new SchematicSelection(this, sch, original, this.painter, options, this.interactive);
+    enableSelection(
+        sch: KicadSch,
+        original: Schematic,
+        options: Options,
+        lifetime?: AbortController,
+    ): SchematicSelection {
+        this.#selection = new SchematicSelection(
+            this,
+            sch,
+            original,
+            this.painter,
+            options,
+            this.interactive,
+            lifetime === undefined,
+        );
+        this.#selectionLifetime = lifetime;
         return this.#selection;
     }
 
@@ -525,7 +560,12 @@ export class SchematicSelectionViewer extends SchematicViewer {
             super.on_click(pos);
             return;
         }
-        if (event) {
+        if (event && this.#selectionLifetime) {
+            const handled = selection.click(event, () => !this.find_item(pos).item);
+            if (!handled) {
+                super.on_click(pos);
+            }
+        } else if (event) {
             selection.click(event);
         }
     }
@@ -536,6 +576,8 @@ export class SchematicSelectionViewer extends SchematicViewer {
     }
 
     override dispose(): void {
+        this.#selectionLifetime?.abort();
+        this.#selectionLifetime = undefined;
         this.#selection?.dispose();
         this.#selection = undefined;
         super.dispose();

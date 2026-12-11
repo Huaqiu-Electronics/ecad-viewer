@@ -1,6 +1,7 @@
 export { renderPcb } from "./render";
 export type {
     EntityRef,
+    Footprint,
     Pcb,
     PcbFootprintItem,
     PcbPadItem,
@@ -10,9 +11,16 @@ export type {
     PcbViaItem,
     PcbRenderOptions,
     PcbRenderResult,
+    PcbRoutingPreview,
+    PcbViewState,
+    RoutingPoint,
+    RoutingSnapshot,
     RenderOptions,
     RenderResult,
     RendererSelection,
     RendererSelectionOperation,
     SelectionItem,
+    ViewerSelectionHandlers,
+    ViewerSelectionRequest,
+    ViewerSelectionSource,
 } from "./types";

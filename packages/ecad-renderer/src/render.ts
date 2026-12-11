@@ -1,19 +1,26 @@
+import { SchematicSelectionViewer } from "./schematic-selection";
+import { schematicPreviewController, toSchematicPreviewOperation } from "./schematic-preview-selection";
 import { KicadPCB } from "../../ecad-viewer-app/src/kicad/board";
 import { KicadSch } from "../../ecad-viewer-app/src/kicad/schematic";
 import { NewStrokeGlyph } from "../../ecad-viewer-app/src/kicad/text/newstroke-glyphs";
 import themes from "../../ecad-viewer-app/src/kicanvas/themes";
 import { RoutingBoardViewer } from "./routing-preview";
 import { SchematicViewer } from "../../ecad-viewer-app/src/viewers/schematic/viewer";
-import { SchematicSelectionViewer } from "./schematic-selection";
 import { glyph_data } from "../../ecad-viewer-app/src/glyph";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
 import type {
+    EntityRef,
     PcbRenderOptions,
     PcbRenderResult,
+    PcbSelectionItem,
     RenderOptions,
     RenderResult,
     SchematicRenderOptions,
     SchematicRenderResult,
+    SchematicPreviewSymbolItem,
+    ViewerSelectionSource,
+    ViewerSelectionHandlers,
+    ViewerSelectionRequest,
 } from "./types";
 
 /**
@@ -43,10 +50,14 @@ const contextMenuWired = new WeakSet<HTMLCanvasElement>();
  * show a custom menu if it wants one.
  */
 function suppressDefaultContextMenu(canvas: HTMLCanvasElement) {
-    if (contextMenuWired.has(canvas)) return;
+    if (contextMenuWired.has(canvas)) {
+        return;
+    }
     contextMenuWired.add(canvas);
     canvas.addEventListener("contextmenu", (e) => {
-        if (e.target === canvas) e.preventDefault();
+        if (e.target === canvas) {
+            e.preventDefault();
+        }
     });
 }
 
@@ -62,8 +73,9 @@ function suppressDefaultContextMenu(canvas: HTMLCanvasElement) {
  */
 function target(options: RenderOptions) {
     const canvas = options.canvas ?? document.createElement("canvas");
-    if (!canvas.parentElement)
+    if (!canvas.parentElement) {
         (options.container ?? document.body).append(canvas);
+    }
     suppressDefaultContextMenu(canvas);
     return canvas;
 }
@@ -71,7 +83,7 @@ function target(options: RenderOptions) {
 async function mount<
     T extends {
         setup(): Promise<void>;
-        load(value: never): Promise<void>;
+        load(value: never, sheetPath?: string): Promise<void>;
         dispose(): void;
         loaded: PromiseLike<boolean>;
         show_drawing_sheet: boolean;
@@ -80,63 +92,184 @@ async function mount<
     viewer: T,
     document: never,
     canvas: HTMLCanvasElement,
+    sheetPath?: string,
 ): Promise<RenderResult<T>> {
     // Public renderer calls are for the supplied POD only. The worksheet is an
     // application/document concern and would distort standalone asset fitting.
     viewer.show_drawing_sheet = false;
     await viewer.setup();
-    await viewer.load(document);
+    await viewer.load(document, sheetPath);
     // DocumentViewer finishes painting and calls zoom_fit_top_item on its next
     // layout turn. A direct renderer API must not resolve before that fit.
     await viewer.loaded;
     return { canvas, viewer, dispose: () => viewer.dispose() };
 }
 
-export async function renderSchematic(
+export function renderSchematic(
     schematic: schematicProto.I_KicadSch,
     options: SchematicRenderOptions = {},
 ): Promise<SchematicRenderResult<SchematicViewer>> {
-    const canvas = target(options);
-    const document = new KicadSch("schematic.kicad_sch", schematic);
-    // Selection needs the viewer's pointer handling, so it implies interaction.
-    const interactive = options.interactive ?? Boolean(options.selection);
-    const selectable = options.selection
-        ? new SchematicSelectionViewer(canvas, interactive, themes.default.schematic)
-        : undefined;
-    const rendered = await mount(
-        selectable ?? new SchematicViewer(canvas, interactive, themes.default.schematic),
-        document as never,
-        canvas,
-    );
-    // The painter fills each layer's item bounding boxes while loading, so the
-    // selection must be attached after the first paint.
-    const selection = selectable && options.selection
-        ? selectable.enableSelection(document, schematic, options.selection)
-        : undefined;
-    return { ...rendered, selection };
+    return renderSchematicDocument(schematic, options, true);
 }
 
-export async function renderPcb(
+export async function renderSchematicDocument(
+    schematic: schematicProto.I_KicadSch,
+    options: SchematicRenderOptions,
+    discoverSelection: boolean,
+): Promise<SchematicRenderResult<SchematicViewer>> {
+    const canvas = target(options);
+    const schematicDocument = new KicadSch("schematic.kicad_sch", schematic);
+    const sheetPath = options.sheetPath ?? (
+        discoverSelection && !options.selection && schematicDocument.uuid
+            ? "/" + schematicDocument.uuid
+            : undefined
+    );
+    const selectionRegistration = discoverSelection && !options.selection && options.interactive !== false
+        ? requestSelection<SchematicPreviewSymbolItem>(canvas, {
+            kind: "schematic",
+            ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
+            ...(sheetPath === undefined ? {} : { sheetPath }),
+        })
+        : undefined;
+    const interactive = options.interactive ?? Boolean(options.selection ?? selectionRegistration);
+    let viewer: SchematicViewer | undefined;
+    try {
+        const selectable = options.selection || selectionRegistration
+            ? new SchematicSelectionViewer(canvas, interactive, themes.default.schematic)
+            : undefined;
+        const schematicViewer = selectable ?? new SchematicViewer(canvas, interactive, themes.default.schematic);
+        viewer = schematicViewer;
+        const result = await mount(schematicViewer, schematicDocument as never, canvas, sheetPath);
+        if (!selectable) {
+            return { ...result, selection: undefined };
+        }
+        if (options.selection) {
+            const selection = selectable.enableSelection(schematicDocument, schematic, options.selection);
+            return { ...result, selection };
+        }
+        if (!selectionRegistration) {
+            return { ...result, selection: undefined };
+        }
+
+        const { handlers, lifetime } = selectionRegistration;
+        const selection = selectable.enableSelection(schematicDocument, schematic, {
+            onDragStart: handlers.onDragStart,
+            onCommit(operation) {
+                handlers.onCommit(toSchematicPreviewOperation(operation, schematicDocument, schematicViewer.sheet_path));
+            },
+        }, lifetime);
+        handlers.onMount(schematicPreviewController(selection, schematicDocument, () => schematicViewer.sheet_path));
+        return { ...result, selection };
+    } catch (error) {
+        selectionRegistration?.lifetime.abort();
+        try {
+            viewer?.dispose();
+        } catch (disposeError) {
+            console.warn("Failed to dispose the ECAD viewer after a render error", disposeError);
+        }
+        throw error;
+    }
+}
+
+type SelectionRegistration<Item extends EntityRef> = {
+    handlers: ViewerSelectionHandlers<Item>;
+    lifetime: AbortController;
+};
+
+function requestSelection<Item extends EntityRef>(
+    canvas: HTMLCanvasElement,
+    source: ViewerSelectionSource,
+): SelectionRegistration<Item> | undefined {
+    const ownerDocument = canvas.ownerDocument;
+    const ownerWindow = ownerDocument.defaultView;
+    if (!ownerWindow) {
+        return undefined;
+    }
+
+    const lifetime = new AbortController();
+    let handlers: ViewerSelectionHandlers<Item> | undefined;
+    let acceptingConnections = true;
+    const detail: ViewerSelectionRequest<Item> = {
+        instanceId: {},
+        canvas,
+        source,
+        signal: lifetime.signal,
+        connect(candidate) {
+            if (acceptingConnections) {
+                handlers ??= candidate;
+            }
+        },
+    };
+    ownerDocument.dispatchEvent(new ownerWindow.CustomEvent("ecad-viewer:selection-v1", { detail }));
+    acceptingConnections = false;
+    if (!handlers) {
+        lifetime.abort();
+        return undefined;
+    }
+
+    return { handlers, lifetime };
+}
+
+export async function renderBoard(
+    pcb: boardProto.I_KicadPCB,
+    options: PcbRenderOptions,
+    discoverSelection: boolean,
+): Promise<PcbRenderResult<RoutingBoardViewer>> {
+    const canvas = target(options);
+    let selectionRegistration: SelectionRegistration<PcbSelectionItem> | undefined;
+    if (discoverSelection && !options.selection && options.interactive !== false) {
+        selectionRegistration = requestSelection<PcbSelectionItem>(canvas, {
+            kind: "pcb",
+            ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
+        });
+    }
+    const selectionHandlers = options.selection ?? selectionRegistration?.handlers;
+
+    let viewer: RoutingBoardViewer | undefined;
+    try {
+        // Footprint construction removes Reference and Value from the supplied properties.
+        const renderModel = {
+            ...pcb,
+            footprints: pcb.footprints?.map((footprint) => ({
+                ...footprint,
+                properties: { ...footprint.properties },
+            })),
+        };
+        const boardDocument = new KicadPCB("board.kicad_pcb", renderModel);
+        viewer = new RoutingBoardViewer(
+            canvas,
+            options.interactive ?? Boolean(selectionHandlers),
+            themes.default.board,
+            pcb.vias,
+        );
+        const rendered = await mount(viewer, boardDocument as never, canvas);
+        const result = { ...rendered, routing: viewer };
+        if (!selectionHandlers) {
+            return { ...result, selection: undefined };
+        }
+
+        const selection = viewer.enableSelection(
+            boardDocument,
+            pcb,
+            selectionHandlers,
+            selectionRegistration?.lifetime,
+        );
+        selectionRegistration?.handlers.onMount(selection);
+        return { ...result, selection };
+    } catch (error) {
+        selectionRegistration?.lifetime.abort();
+        try {
+            viewer?.dispose();
+        } catch (disposeError) {
+            console.warn("Failed to dispose the ECAD viewer after a render error", disposeError);
+        }
+        throw error;
+    }
+}
+
+export function renderPcb(
     pcb: boardProto.I_KicadPCB,
     options: PcbRenderOptions = {},
 ): Promise<PcbRenderResult<RoutingBoardViewer>> {
-    const canvas = target(options);
-    // Footprint construction consumes Reference and Value from the renderer's property bag.
-    const renderModel = options.selection ? {
-        ...pcb,
-        footprints: pcb.footprints?.map((footprint) => ({
-            ...footprint,
-            properties: { ...footprint.properties },
-        })),
-    } : pcb;
-    const document = new KicadPCB("board.kicad_pcb", renderModel);
-    const viewer = new RoutingBoardViewer(
-        canvas,
-        options.interactive ?? Boolean(options.selection),
-        themes.default.board,
-        pcb.vias,
-    );
-    const rendered = await mount(viewer, document as never, canvas);
-    const selection = options.selection && viewer.enableSelection(document, pcb, options.selection);
-    return { ...rendered, routing: viewer, selection };
+    return renderBoard(pcb, options, true);
 }
