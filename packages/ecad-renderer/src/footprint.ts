@@ -1,10 +1,10 @@
 import type { boardProto } from "@huaqiu/kicad-sexpr-parser";
-import { renderPcb } from "./render";
+import { renderBoard } from "./render";
 import type { RenderOptions } from "./types";
 
 /** Render one parser Footprint POD through the existing board/footprint painter. */
 export function renderFootprint(footprint: boardProto.I_Footprint, options: RenderOptions = {}) {
-    return renderPcb({
+    return renderBoard({
         version: footprint.version ?? 20240108,
         title_block: { title: "", date: "", company: "", comments: [] },
         // Intentionally omit `layers` so KicadPCB falls back to DEFAULT_LAYERS
@@ -17,6 +17,6 @@ export function renderFootprint(footprint: boardProto.I_Footprint, options: Rend
         vias: [],
         drawings: [],
         groups: [],
-    }, options);
+    }, options, false);
 }
 export type { Footprint, RenderOptions, RenderResult } from "./types";

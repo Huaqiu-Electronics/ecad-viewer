@@ -1,7 +1,7 @@
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
-import { Footprint } from "../../ecad-viewer-app/src/kicad/board";
-import type { ArcSegment, KicadPCB, LineSegment, Pad, Via } from "../../ecad-viewer-app/src/kicad/board";
+import { Footprint, Pad } from "../../ecad-viewer-app/src/kicad/board";
+import type { ArcSegment, KicadPCB, LineSegment, Via } from "../../ecad-viewer-app/src/kicad/board";
 import { KiCanvasSelectEvent } from "../../ecad-viewer-app/src/viewers/base/events";
 import type { BoardPainter } from "../../ecad-viewer-app/src/viewers/board/painter";
 import type { BoardViewer } from "../../ecad-viewer-app/src/viewers/board/viewer";
@@ -27,6 +27,7 @@ function selectionKey(ref: SelectionRef): string {
     return `${ref.kind}:${ref.id}`;
 }
 type HitMode = "point" | "contained" | "crossing";
+type SelectionHit = Entry & { bounds: BBox };
 type Gesture = {
     pointerId: number;
     start: Vec2;
@@ -48,6 +49,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     readonly #overlay: HTMLCanvasElement;
     readonly #window: Window;
     readonly #crosses: ReturnType<typeof createSelectionCrossingTest>;
+    #clickKinds?: ReadonlySet<PcbSelectionKind>;
     #boxKinds = new Set<PcbSelectionKind>(["pcb-footprint"]);
     #selected = new Set<string>();
     #gesture?: Gesture;
@@ -65,8 +67,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         private readonly painter: BoardPainter,
         private readonly options: Options,
         interactive: boolean,
+        private readonly applyLocally = true,
     ) {
-        this.#crosses = createSelectionCrossingTest(painter, viewer.layers);
+        this.#crosses = createSelectionCrossingTest(painter, () => viewer.layers);
         const sources = new Map<string, PcbFootprintItem["data"]>();
         const duplicates = new Set<string>();
         for (const data of originalBoard.footprints ?? []) {
@@ -108,9 +111,15 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         }
         board.segments.forEach((segment, index) => {
             const data = originalBoard.segments?.[index];
+            const netName = board.getNetName(segment.net);
             if (data) {
                 this.#addEntry({
-                    item: { kind: "pcb-track", id: objectId(data, index), data },
+                    item: {
+                        kind: "pcb-track",
+                        id: objectId(data, index),
+                        ...(netName ? { netName } : {}),
+                        data,
+                    },
                     node: segment,
                     geometry: pcbObjectGeometry(segment, painter),
                 });
@@ -118,9 +127,15 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         });
         board.vias.forEach((via, index) => {
             const data = originalBoard.vias?.[index];
+            const netName = board.getNetName(via.net);
             if (data) {
                 this.#addEntry({
-                    item: { kind: "pcb-via", id: objectId(data, index), data },
+                    item: {
+                        kind: "pcb-via",
+                        id: objectId(data, index),
+                        ...(netName ? { netName } : {}),
+                        data,
+                    },
                     node: via,
                     geometry: pcbObjectGeometry(via, painter),
                 });
@@ -167,28 +182,48 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         return [...this.#entries.values()].map(({ item }) => item);
     }
 
+    setClickSelectionKinds(kinds: readonly PcbSelectionKind[]): void {
+        this.#clickKinds = new Set(kinds);
+        this.#schedule();
+    }
+
     setBoxSelectionKinds(kinds: readonly PcbSelectionKind[]): void {
         this.#boxKinds = new Set(kinds);
         this.#schedule();
     }
 
-    click(event: MouseEvent): void {
+    click(
+        event: MouseEvent,
+        { canClear, notifySelection = false }: {
+            canClear?: () => boolean;
+            notifySelection?: boolean;
+        } = {},
+    ): boolean {
         if (this.viewer.commentModeEnabled || event.button !== 0) {
-            return;
+            return false;
         }
         this.#closeMenu();
-        if (this.#boxKinds.size === 0) {
-            return;
+        const clickKinds = this.#clickKinds ?? this.#boxKinds;
+        if (clickKinds.size === 0) {
+            return false;
         }
         const point = this.#screenPoint(event);
-        const bounds = new BBox(point.x - POINT_TOLERANCE, point.y - POINT_TOLERANCE,
-            POINT_TOLERANCE * 2, POINT_TOLERANCE * 2);
-        const hits = this.#hits(bounds, "point", point);
+        const clickArea = new BBox(
+            point.x - POINT_TOLERANCE,
+            point.y - POINT_TOLERANCE,
+            POINT_TOLERANCE * 2,
+            POINT_TOLERANCE * 2,
+        );
+        const hits = this.#findHits(clickArea, "point", clickKinds, point);
         if (hits.length > 1) {
-            this.#chooseItem(hits, point, event);
-            return;
+            this.#chooseItem(hits, point, event, notifySelection);
+            return true;
         }
-        this.#commit(hits.map(({ item }) => item), event);
+        if (hits.length === 0 && canClear && !canClear()) {
+            return false;
+        }
+        this.#commitClick(hits[0], event, notifySelection && "pad");
+        return true;
     }
 
     draw(): void {
@@ -229,7 +264,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             const box = this.#dragBox(gesture);
             ctx.strokeStyle = "#52e8ad";
             ctx.fillStyle = "rgba(33, 170, 119, .15)";
-            for (const { bounds } of this.#hits(box.rectangle, box.crossing ? "crossing" : "contained")) {
+            const hitMode = box.crossing ? "crossing" : "contained";
+            const hits = this.#findHits(box.rectangle, hitMode, this.#boxKinds);
+            for (const { bounds } of hits) {
                 this.#drawBounds(ctx, bounds);
             }
             ctx.setLineDash(box.crossing ? [5, 4] : []);
@@ -257,27 +294,41 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         return visible;
     }
 
-    #hits(rectangle: BBox, mode: HitMode, point?: Vec2) {
-        const visible = this.#visibleLayers();
+    #findHits(
+        rectangle: BBox,
+        mode: HitMode,
+        kinds: ReadonlySet<PcbSelectionKind>,
+        clickPoint?: Vec2,
+    ): SelectionHit[] {
+        const visibleLayers = this.#visibleLayers();
         const camera = this.viewer.viewport.camera;
-        const hits = [];
+        const requiresContainment = mode === "contained";
+        const hits: SelectionHit[] = [];
         for (const entry of this.#entries.values()) {
-            if (!this.#boxKinds.has(entry.item.kind)) {
+            if (!kinds.has(entry.item.kind)) {
                 continue;
             }
-            const visibleBox = visibleBounds(entry.geometry, visible, camera);
+            const visibleBox = visibleBounds(entry.geometry, visibleLayers, camera);
             if (!visibleBox) {
                 continue;
             }
-            const bounds = mode === "contained" && entry.node instanceof Footprint
+            const bounds = requiresContainment && entry.node instanceof Footprint
                 ? footprintBounds(entry.geometry, entry.node.at.position, camera)
                 : visibleBox;
-            const footprintClick = point && entry.item.kind === "pcb-footprint";
-            const hitBox = footprintClick ? new BBox(point.x, point.y) : rectangle;
-            if (matchesSelection(bounds, hitBox, mode !== "contained")
-                && (footprintClick || mode === "contained" || this.#crosses(entry.node, entry.geometry, visible, camera, hitBox))) {
-                hits.push({ ...entry, bounds });
+            const isFootprintClick = clickPoint !== undefined && entry.item.kind === "pcb-footprint";
+            const hitBox = isFootprintClick ? new BBox(clickPoint.x, clickPoint.y) : rectangle;
+            if (!matchesSelection(bounds, hitBox, !requiresContainment)) {
+                continue;
             }
+
+            const needsShapeIntersection = !isFootprintClick && !requiresContainment;
+            if (
+                needsShapeIntersection &&
+                !this.#crosses(entry.node, entry.geometry, visibleLayers, camera, hitBox)
+            ) {
+                continue;
+            }
+            hits.push({ ...entry, bounds });
         }
         return hits;
     }
@@ -344,6 +395,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             gesture.phase = "dragging";
             this.viewer.canvas.setPointerCapture(event.pointerId);
             this.#suppressClick = true;
+            if (this.#boxKinds.size > 0) {
+                this.options.onDragStart?.();
+            }
         }
         if (gesture.phase === "dragging") {
             this.#schedule();
@@ -361,14 +415,21 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         gesture.pointer.set(event.clientX, event.clientY);
         const dragged = gesture.phase === "dragging" || gesture.start.sub(this.#screenPoint(event)).magnitude >= DRAG_THRESHOLD;
         this.#finishGesture();
-        if (dragged && !this.viewer.commentModeEnabled) {
-            this.#suppressClick = true;
-            const { rectangle, crossing } = this.#dragBox(gesture);
-            if (this.#boxKinds.size === 0) {
-                return;
-            }
-            this.#commit(this.#hits(rectangle, crossing ? "crossing" : "contained").map(({ item }) => item), event);
+        if (!dragged || this.viewer.commentModeEnabled) {
+            return;
         }
+
+        this.#suppressClick = true;
+        const { rectangle, crossing } = this.#dragBox(gesture);
+        if (this.#boxKinds.size === 0) {
+            return;
+        }
+        if (gesture.phase === "pressed") {
+            this.options.onDragStart?.();
+        }
+        const hitMode = crossing ? "crossing" : "contained";
+        const hits = this.#findHits(rectangle, hitMode, this.#boxKinds);
+        this.#commit(hits.map(({ item }) => item), event);
     };
 
     #panAtEdge = (time: number) => {
@@ -452,7 +513,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         const operation: RendererSelectionOperation<PcbSelectionItem> = remove
             ? { mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) }
             : { mode: event.shiftKey ? "add" : "replace", items };
-        this.#applyLocally(operation);
+        if (this.applyLocally) {
+            this.#applyLocally(operation);
+        }
         this.options.onCommit(operation);
     }
 
@@ -480,7 +543,38 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         this.#schedule();
     }
 
-    #chooseItem(candidates: readonly Entry[], screenPoint: Vec2, event: MouseEvent): void {
+    #commitClick(
+        entry: Entry | undefined,
+        event: MouseEvent,
+        inspection: false | "selected-object" | "pad",
+    ): void {
+        const removing = event.shiftKey && (event.ctrlKey || event.metaKey);
+        if (inspection && !removing && (entry || !event.shiftKey)) {
+            const node = entry?.node;
+            const selectedItem = inspection === "pad" && node instanceof Footprint
+                ? this.#padUnderPointer(node, event) ?? node
+                : node ?? null;
+            this.viewer.dispatchEvent(new KiCanvasSelectEvent({ item: selectedItem, previous: null }));
+        }
+        this.#commit(entry ? [entry.item] : [], event);
+    }
+
+    #padUnderPointer(footprint: Footprint, event: MouseEvent): Pad | undefined {
+        const position = this.viewer.viewport.camera.screen_to_world(this.#screenPoint(event));
+        for (const { item } of this.viewer.find_items_under_pos(position)) {
+            if (item instanceof Pad && item.parent === footprint) {
+                return item;
+            }
+        }
+        return undefined;
+    }
+
+    #chooseItem(
+        candidates: readonly Entry[],
+        screenPoint: Vec2,
+        event: MouseEvent,
+        notifySelection: boolean,
+    ): void {
         const document = this.viewer.canvas.ownerDocument;
         const layersAtPoint = footprintLayersAt(
             this.painter,
@@ -495,7 +589,8 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         this.#menu = menu;
         this.#menuAbort = new AbortController();
         const { signal } = this.#menuAbort;
-        for (const { item, node } of candidates) {
+        for (const candidate of candidates) {
+            const { item, node } = candidate;
             const button = document.createElement("button");
             button.type = "button";
             button.style.cssText = "display:grid;gap:2px;min-width:0;padding:5px 8px;text-align:left;overflow-wrap:anywhere";
@@ -513,27 +608,25 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
                 }
                 case "pcb-track": {
                     title.textContent = "Track · " + item.data.layer;
-                    details.textContent = item.data.width + " mm";
+                    details.textContent = [item.netName, item.data.width + " mm"].filter(Boolean).join(" · ");
                     break;
                 }
                 case "pcb-pad": {
                     title.textContent = (item.reference || "Footprint") + " pad " + (item.data.number || "unnumbered");
-                    details.textContent = item.data.layers.join(", ");
+                    details.textContent = item.data.layers?.join(", ") ?? "";
                     break;
                 }
                 case "pcb-via": {
-                    title.textContent = "Via";
-                    details.textContent = item.data.layers.join(", ");
+                    title.textContent = item.netName ? "Via · " + item.netName : "Via";
+                    details.textContent = item.data.layers?.join(", ") ?? "";
                     break;
                 }
             }
             button.append(title, details);
             button.addEventListener("click", () => {
                 this.#closeMenu();
-                if (node instanceof Footprint && !(event.shiftKey && (event.ctrlKey || event.metaKey))) {
-                    this.viewer.dispatchEvent(new KiCanvasSelectEvent({ item: node, previous: null }));
-                }
-                this.#commit([item], event);
+                const inspection = notifySelection ? "pad" : node instanceof Footprint && "selected-object";
+                this.#commitClick(candidate, event, inspection);
             }, { signal });
             menu.append(button);
         }

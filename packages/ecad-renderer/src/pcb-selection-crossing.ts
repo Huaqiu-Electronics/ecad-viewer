@@ -96,17 +96,32 @@ function overlaps(shape: Shape, camera: Camera2, box: BBox): boolean {
     return containsCorner;
 }
 
-export function createSelectionCrossingTest(source: BoardPainter, viewLayers: LayerSet) {
+type CrossingItem = Footprint | Pad | LineSegment | ArcSegment | Via;
+type LayerShapes = Map<string, readonly Shape[] | undefined>;
+
+export function createSelectionCrossingTest(source: BoardPainter, getLayers: () => LayerSet) {
     const renderer = new NullRenderer();
-    const painter = new BoardPainter(renderer, viewLayers, source.theme);
-    const cache = new WeakMap<Footprint | Pad | LineSegment | ArcSegment | Via, Map<string, readonly Shape[] | undefined>>();
+    let state: {
+        viewerLayers: LayerSet;
+        painter: BoardPainter;
+        cache: WeakMap<CrossingItem, LayerShapes>;
+    } | undefined;
     return (
-        item: Footprint | Pad | LineSegment | ArcSegment | Via,
+        item: CrossingItem,
         geometry: SelectionGeometry,
         visibleLayers: ReadonlySet<string>,
         camera: Camera2,
         rectangle: BBox,
     ): boolean => {
+        const viewLayers = getLayers();
+        if (state?.viewerLayers !== viewLayers) {
+            state = {
+                viewerLayers: viewLayers,
+                painter: new BoardPainter(renderer, viewLayers, source.theme),
+                cache: new WeakMap(),
+            };
+        }
+        const { cache, painter } = state;
         let layers = cache.get(item);
         if (!layers) {
             layers = new Map();

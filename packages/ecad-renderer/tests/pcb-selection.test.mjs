@@ -72,7 +72,7 @@ function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 4
         releasePointerCapture() {},
     });
     const operations = [];
-    const viewer = { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} };
+    const viewer = Object.assign(new EventTarget(), { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} });
     const painter = new BoardPainter(new NullRenderer(), layers, theme);
     const selection = new PcbSelection(viewer, board, original, painter, {
         onCommit: (operation) => operations.push(operation),
@@ -100,12 +100,12 @@ function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 4
         }));
     };
     const escape = () => host.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
-    const click = (point, modifiers = {}) => {
+    const click = (point, modifiers = {}, options) => {
         const screen = camera.world_to_screen(new Vec2(...point));
-        selection.click({ button: 0, clientX: screen.x, clientY: screen.y, ...modifiers });
+        selection.click({ button: 0, clientX: screen.x, clientY: screen.y, ...modifiers }, options);
         return operations.at(-1);
     };
-    return { layers, drag, click, selection, pointer, escape, frame, operations };
+    return { board, viewer, layers, theme, drag, click, selection, pointer, escape, frame, operations };
 }
 
 test("right-to-left chooses a translated, rotated connector only where visible pad shapes touch the box", () => {
@@ -221,16 +221,20 @@ test("box filters select tracks, a footprint pad and a via as independent object
         (footprint "Example:Connector" (layer "F.Cu") (at 40 40 90) (uuid "fp-1")
             (fp_text reference "J1" (at 0 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.1))))
             (pad "1" smd rect (at 0 4 90) (size 2 2) (layers "F.Cu") (uuid "pad-1")))
-        (segment (start 45 38) (end 48 38) (width 0.6) (layer "In1.Cu") (net 0) (uuid "track-1"))
+        (net 1 "GND")
+        (segment (start 45 38) (end 48 38) (width 0.6) (layer "In1.Cu") (net 1) (uuid "track-1"))
         (arc (start 45 47) (mid 46.5 48.5) (end 48 47) (width 0.6) (layer "In1.Cu") (net 0) (uuid "arc-1"))
-        (via (at 46 42) (size 1.2) (drill 0.5) (layers "F.Cu" "B.Cu") (net 0) (uuid "via-1")))`;
+        (via (at 46 42) (size 1.2) (drill 0.5) (layers "F.Cu" "B.Cu") (net 1) (uuid "via-1")))`;
     const { layers, drag, click, selection, operations } = mountHarness(board);
     const items = () => operations.at(-1).items;
     try {
         drag([34, 34], [50, 50]);
         assert.deepEqual(items().map(item => item.kind), ["pcb-footprint"]);
 
+        selection.setClickSelectionKinds(["pcb-footprint"]);
         selection.setBoxSelectionKinds(["pcb-track", "pcb-pad", "pcb-via"]);
+        assert.deepEqual(click([44, 40]).items.map(item => item.kind), ["pcb-footprint"]);
+        selection.setClickSelectionKinds(["pcb-track", "pcb-pad", "pcb-via"]);
         drag([34, 34], [50, 50]);
         assert.deepEqual(items().map(item => item.kind).sort(), ["pcb-pad", "pcb-track", "pcb-track", "pcb-via"]);
         const pad = items().find(item => item.kind === "pcb-pad");
@@ -244,16 +248,18 @@ test("box filters select tracks, a footprint pad and a via as independent object
         drag(padStart, padEnd);
         assert.deepEqual(items(), [pad]);
         drag([46.5, 37.5], [45.5, 38.5]);
-        assert.deepEqual(items().map(item => item.id), ["track-1"]);
+        assert.deepEqual(items().map(({ id, netName, data }) => [id, netName, data.net]), [["track-1", "GND", 1]]);
         drag([47.1, 47.6], [45.9, 49.1]);
-        assert.deepEqual(items().map(item => item.id), ["arc-1"]);
+        assert.deepEqual(items().map(({ id, netName, data }) => [id, netName, data.net]), [["arc-1", undefined, 0]]);
         drag([46.5, 41.5], [45.5, 42.5]);
         assert.deepEqual(items().map(item => item.id), ["via-1"]);
 
         assert.deepEqual(click([44, 40]).items, [pad]);
-        assert.deepEqual(click([46, 42]).items.map(item => item.id), ["via-1"]);
+        assert.deepEqual(click([46, 42]).items.map(({ id, netName, data }) => [id, netName, data.net]), [["via-1", "GND", 1]]);
         assert.deepEqual(click([46.5, 48.5]).items.map(item => item.id), ["arc-1"]);
         selection.setBoxSelectionKinds(["pcb-track"]);
+        assert.deepEqual(click([44, 40]).items, [pad]);
+        selection.setClickSelectionKinds(["pcb-track"]);
         const clicked = click([46, 38]);
         assert.equal(clicked.mode, "replace");
         assert.deepEqual(clicked.items.map(item => item.id), ["track-1"]);
@@ -272,6 +278,48 @@ test("box filters select tracks, a footprint pad and a via as independent object
         assert.deepEqual(items(), []);
         drag([34, 34], [50, 50]);
         assert.deepEqual(items().map(item => item.kind).sort(), ["pcb-pad", "pcb-via"]);
+    } finally {
+        selection.dispose();
+    }
+});
+
+
+test("right-to-left uses the current layer table after the Viewer reloads it", () => {
+    const { board, viewer, layers, theme, drag, selection } = mountHarness();
+    try {
+        const replacement = new LayerSet(board, theme);
+        layers.by_name = () => undefined;
+        viewer.layers = replacement;
+        assert.deepEqual(drag([40.75, 33.4], [39.25, 34.6]), ["J1"]);
+    } finally {
+        selection.dispose();
+    }
+});
+test("a filtered PCB click reports the same object to the preview and selection consumers", () => {
+    const source = `(kicad_pcb (version 20240108) (generator pcbnew)
+        (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+        (net 1 "GND")
+        (segment (start 38 40) (end 42 40) (width 0.6) (layer "F.Cu") (net 1) (uuid "track"))
+        (via (at 40 40) (size 1.2) (drill 0.5) (layers "F.Cu" "B.Cu") (net 1) (uuid "via")))`;
+    const { click, selection, viewer, operations } = mountHarness(source);
+    const inspected = [];
+    viewer.addEventListener("kicanvas:select", (event) => inspected.push(event.detail.item?.uuid));
+    const options = { notifySelection: true };
+    try {
+        selection.setBoxSelectionKinds(["pcb-track"]);
+        assert.equal(click([40, 40]).items[0].id, "track");
+        selection.setBoxSelectionKinds(["pcb-via"]);
+        assert.equal(click([40, 40]).items[0].id, "via");
+
+        selection.setBoxSelectionKinds(["pcb-track"]);
+        selection.setClickSelectionKinds(["pcb-track"]);
+        assert.equal(click([40, 40], {}, options).items[0].id, "track");
+        selection.setClickSelectionKinds(["pcb-via"]);
+        assert.equal(click([40, 40], {}, options).items[0].id, "via");
+        const priorLength = operations.length;
+        click([38, 40], {}, { ...options, canClear: () => false });
+        assert.equal(operations.length, priorLength);
+        assert.deepEqual(inspected, ["track", "via"]);
     } finally {
         selection.dispose();
     }
