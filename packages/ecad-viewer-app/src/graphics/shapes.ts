@@ -115,6 +115,7 @@ export class Polygon {
     constructor(
         public points: Vec2[],
         public color: OptionalDefaultColor,
+        public holes: Vec2[][] = [],
     ) {}
 
     /**

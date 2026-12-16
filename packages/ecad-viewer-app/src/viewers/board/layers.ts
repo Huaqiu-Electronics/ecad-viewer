@@ -90,6 +90,7 @@ export enum LayerNames {
     b_crtyd = "B.CrtYd",
     b_fab = "B.Fab",
     drawing_sheet = BaseLayerNames.drawing_sheet,
+    board_outline_area = ":BoardOutlineArea",
     grid = BaseLayerNames.grid,
 }
 
@@ -330,7 +331,7 @@ export class LayerSet extends BaseLayerSet {
     color_for(layer_name: string): Color {
         const color = this.color_for_impl(layer_name);
 
-        if (!is_copper(layer_name)) {
+        if (!is_copper(layer_name) && layer_name != LayerNames.board_outline_area) {
             color.a = 0.8;
         }
 
@@ -342,6 +343,9 @@ export class LayerSet extends BaseLayerSet {
      */
     color_for_impl(layer_name: string): Color {
         switch (layer_name) {
+            case LayerNames.board_outline_area:
+                // KiCad's "Board Area Shadow" default color.
+                return Color.from_css("rgba(100,100,100,0.35)");
             case LayerNames.drawing_sheet:
                 return (this.theme["worksheet"] as Color) ?? Color.white;
             case LayerNames.non_plated_holes:
