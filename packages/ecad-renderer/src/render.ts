@@ -131,10 +131,16 @@ export async function renderSchematicDocument(
             ...(sheetPath === undefined ? {} : { sheetPath }),
         })
         : undefined;
-    const interactive = options.interactive ?? Boolean(options.selection ?? selectionRegistration);
+    const probe = options.interactive === false ? undefined : options.crossProbe?.begin({
+        kind: "schematic",
+        sheetPath: sheetPath ?? "/" + schematicDocument.uuid,
+        onSheets: options.onCrossProbeSheets,
+        onFocus: options.onCrossProbeFocus,
+    });
+    const interactive = options.interactive ?? Boolean(options.selection ?? selectionRegistration ?? probe);
     let viewer: SchematicViewer | undefined;
     try {
-        const selectable = options.selection || selectionRegistration
+        const selectable = options.selection || selectionRegistration || probe
             ? new SchematicSelectionViewer(canvas, interactive, themes.default.schematic)
             : undefined;
         const schematicViewer = selectable ?? new SchematicViewer(canvas, interactive, themes.default.schematic);
@@ -143,8 +149,11 @@ export async function renderSchematicDocument(
         if (!selectable) {
             return { ...result, selection: undefined };
         }
-        if (options.selection) {
-            const selection = selectable.enableSelection(schematicDocument, schematic, options.selection);
+        if (options.selection || (probe && !selectionRegistration)) {
+            const selection = selectable.enableSelection(schematicDocument, schematic, options.selection ?? {
+                onCommit() { /* Local selection already updates the paired viewer. */ },
+            });
+            probe?.attach(selection);
             return { ...result, selection };
         }
         if (!selectionRegistration) {
@@ -158,9 +167,11 @@ export async function renderSchematicDocument(
                 handlers.onCommit(toSchematicPreviewOperation(operation, schematicDocument, schematicViewer.sheet_path));
             },
         }, lifetime);
+        probe?.attach(selection);
         handlers.onMount(schematicPreviewController(selection, schematicDocument, () => schematicViewer.sheet_path));
         return { ...result, selection };
     } catch (error) {
+        probe?.detach();
         selectionRegistration?.lifetime.abort();
         try {
             viewer?.dispose();
@@ -223,7 +234,10 @@ export async function renderBoard(
             ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
         });
     }
-    const selectionHandlers = options.selection ?? selectionRegistration?.handlers;
+    const probe = options.interactive === false ? undefined : options.crossProbe?.begin({ kind: "pcb", board: pcb });
+    const selectionHandlers = options.selection ?? selectionRegistration?.handlers ?? (probe && {
+        onCommit() { /* Local selection already updates the paired viewer. */ },
+    });
 
     let viewer: RoutingBoardViewer | undefined;
     try {
@@ -254,9 +268,11 @@ export async function renderBoard(
             selectionHandlers,
             selectionRegistration?.lifetime,
         );
+        probe?.attach(selection);
         selectionRegistration?.handlers.onMount(selection);
         return { ...result, selection };
     } catch (error) {
+        probe?.detach();
         selectionRegistration?.lifetime.abort();
         try {
             viewer?.dispose();

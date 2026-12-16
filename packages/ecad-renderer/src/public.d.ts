@@ -79,6 +79,11 @@ export interface SchematicPreviewSymbolItem extends SelectionItem<"schematic-sym
 }
 
 export interface SchematicRenderOptions extends RenderOptions {
+    /** Distinct selected footprints per matching sheet instance, keyed by its full path. */
+    onCrossProbeSheets?: (counts: ReadonlyMap<string, number>) => void;
+    /** Opt in to PCB-driven navigation. Open this instance if it differs from the current sheet. */
+    onCrossProbeFocus?: (sheetPath: string) => void;
+    crossProbe?: CrossProbeMediator;
     selection?: {
         onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
     };
@@ -160,6 +165,7 @@ export interface ViewerSelectionRequest<Item extends EntityRef> {
     connect(handlers: ViewerSelectionHandlers<Item>): void;
 }
 export interface PcbRenderOptions extends RenderOptions {
+    crossProbe?: CrossProbeMediator;
     selection?: Omit<ViewerSelectionHandlers<PcbSelectionItem>, "onMount">;
 }
 export type ProjectZipSource = string | URL | Blob | ArrayBuffer | Uint8Array | Response;
@@ -176,3 +182,18 @@ export type RendererRequest = { id: string; type: "symbol" | "footprint" | "sche
 export type RendererResponse = { id: string; ok: true; result: unknown } | { id: string; ok: false; error: string };
 export declare function createRendererWorker(url?: URL): Worker;
 export declare function createRendererClient(worker: Worker): { render(request: RendererRequest): Promise<RendererResponse>; dispose(): void };
+
+export interface CrossProbeSheet {
+    readonly sheetPath: string;
+    readonly document: Schematic;
+}
+export interface CrossProbeProject {
+    readonly rootUuid: string;
+    readonly sheets: readonly CrossProbeSheet[];
+    readonly complete: boolean;
+}
+export interface CrossProbeMediator {
+    clear(): void;
+    dispose(): void;
+}
+export declare function createCrossProbeMediator(project: CrossProbeProject): CrossProbeMediator;

@@ -1,3 +1,4 @@
+import { selectionKey, selectionOperation } from "./selection-operation";
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
 import type { Camera2 } from "../../ecad-viewer-app/src/base/math";
@@ -57,9 +58,6 @@ function identity(data: { uuid?: string } | undefined, index: number): string {
     return data?.uuid || "@index:" + index;
 }
 
-function selectionKey(ref: SelectionRef): string {
-    return `${ref.kind}:${ref.id}`;
-}
 
 function contains(outer: BBox, inner: BBox): boolean {
     return outer.x <= inner.x && outer.x2 >= inner.x2 && outer.y <= inner.y && outer.y2 >= inner.y2;
@@ -88,6 +86,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     #kinds = new Set<SchematicSelectionKind>(HIT_ORDER);
     #clickKinds?: ReadonlySet<SchematicSelectionKind>;
     #selected = new Set<string>();
+    #highlighted = new Set<string>();
+    onSelectionApplied?: () => void;
+    onSelectionDisposed?: () => void;
     #gesture?: Gesture;
     #suppressClick = false;
     #frame?: number;
@@ -206,6 +207,44 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     applySelection(items: readonly SelectionRef[]): void {
         this.#selected = new Set(items.map(selectionKey));
         this.#schedule();
+        this.onSelectionApplied?.();
+    }
+
+    clearLocalSelection(): void {
+        this.#selected.clear();
+        this.#schedule();
+    }
+
+    selectedComponentIds(): string[] {
+        const ids: string[] = [];
+        for (const key of this.#selected) {
+            const item = this.#entries.get(key)?.item;
+            if (item?.kind === "sch-symbol") {
+                ids.push(item.id);
+            }
+        }
+        return ids;
+    }
+
+    focusHighlight(): void {
+        const boxes: BBox[] = [];
+        for (const key of this.#highlighted) {
+            const entry = this.#entries.get(key);
+            const bounds = entry && this.#worldBounds(entry);
+            if (bounds) {
+                boxes.push(bounds);
+            }
+        }
+        if (boxes.length > 0) {
+            // Use the same world-space margin as SchematicViewer.zoom_fit_item.
+            this.viewer.viewport.camera.bbox = BBox.combine(boxes).grow(20);
+            this.viewer.draw();
+        }
+    }
+
+    setHighlight(ids: readonly string[]): void {
+        this.#highlighted = new Set(ids.map((id) => selectionKey({ kind: "sch-symbol", id })));
+        this.#schedule();
     }
 
     readItem(ref: SelectionRef): SchematicSelectionItem | undefined {
@@ -272,7 +311,13 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         const camera = this.viewer.viewport.camera;
         ctx.strokeStyle = "#42d8ff";
         ctx.fillStyle = "rgba(40, 155, 220, .22)";
-        for (const key of this.#selected) {
+        let keys = this.#selected;
+        if (this.#selected.size === 0) {
+            keys = this.#highlighted;
+        } else if (this.#highlighted.size > 0) {
+            keys = new Set([...this.#selected, ...this.#highlighted]);
+        }
+        for (const key of keys) {
             const entry = this.#entries.get(key);
             const bounds = entry && this.#screenBounds(entry, camera);
             if (bounds) {
@@ -300,6 +345,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             this.#frame = undefined;
         }
         this.#overlay.remove();
+        this.onSelectionDisposed?.();
+        this.onSelectionDisposed = undefined;
+        this.onSelectionApplied = undefined;
     }
 
     /**
@@ -454,12 +502,11 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
 
     #pointerCancel = (event: PointerEvent) => {
         if (this.#gesture?.pointerId === event.pointerId) {
-            this.#suppressClick = true;
-            this.#finishGesture();
+            this.cancelGesture();
         }
     };
 
-    #windowBlur = () => this.#finishGesture();
+    #windowBlur = () => this.cancelGesture();
 
     #keyDown = (event: KeyboardEvent) => {
         if (event.key !== "Escape" || !this.#gesture) {
@@ -467,9 +514,15 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         }
         event.preventDefault();
         event.stopPropagation();
-        this.#suppressClick = true;
-        this.#finishGesture();
+        this.cancelGesture();
     };
+
+    cancelGesture(): void {
+        if (this.#gesture) {
+            this.#suppressClick = true;
+            this.#finishGesture();
+        }
+    }
 
     #finishGesture(): void {
         const gesture = this.#gesture;
@@ -482,13 +535,10 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     }
 
     #commit(items: readonly SchematicSelectionItem[], event: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">): void {
-        const remove = event.shiftKey && (event.ctrlKey || event.metaKey);
-        if (remove && items.length === 0) {
+        const operation = selectionOperation(items, event, this.#selected, this.#entries);
+        if (!operation) {
             return;
         }
-        const operation: RendererSelectionOperation<SchematicSelectionItem> = remove
-            ? { mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) }
-            : { mode: event.shiftKey ? "add" : "replace", items };
         // A connected host applies accepted selections; hidden viewers must not re-highlight themselves.
         if (this.applyLocally) {
             this.#applyLocally(operation);
@@ -518,6 +568,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             }
         }
         this.#schedule();
+        this.onSelectionApplied?.();
     }
 }
 
