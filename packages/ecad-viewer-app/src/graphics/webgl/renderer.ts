@@ -122,6 +122,9 @@ export class WebGL2Renderer extends Renderer {
         // Upate canvas size and projection matrix if needed
         this.update_canvas_size();
 
+        // background_color may change after setup() (e.g. paint() applies the
+        // theme background), so keep the GL clear color in sync every frame.
+        this.gl.clearColor(...this.background_color.to_array());
         this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
     }
 

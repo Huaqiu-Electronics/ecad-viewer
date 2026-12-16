@@ -117,6 +117,9 @@ class Tesselator {
         const position_data = new Float32Array(vertex_count * 2);
         const color_data = new Float32Array(vertex_count * 4);
         const cap_data = new Float32Array(vertex_count);
+        const center_data = new Float32Array(vertex_count * 2);
+        const dir_data = new Float32Array(vertex_count * 2);
+        const halfwidth_data = new Float32Array(vertex_count);
         let vertex_index = 0;
 
         for (let segment_num = 1; segment_num < points.length; segment_num++) {
@@ -145,6 +148,23 @@ class Tesselator {
                 this.vertices_per_quad * 4,
             );
 
+            // Record the segment midpoint and half width so the vertex shader
+            // can enforce a minimum on-screen stroke width without having to
+            // re-tessellate whenever the camera zoom changes.
+            const mid_x = (p1.x + p2.x) / 2;
+            const mid_y = (p1.y + p2.y) / 2;
+            const dir_x = (p2.x - p1.x) / length;
+            const dir_y = (p2.y - p1.y) / length;
+            const half_width = width / 2;
+            for (let i = 0; i < this.vertices_per_quad; i++) {
+                const idx = vertex_index + i;
+                center_data[idx * 2] = mid_x;
+                center_data[idx * 2 + 1] = mid_y;
+                dir_data[idx * 2] = dir_x;
+                dir_data[idx * 2 + 1] = dir_y;
+                halfwidth_data[idx] = half_width;
+            }
+
             vertex_index += this.vertices_per_quad;
         }
 
@@ -152,6 +172,9 @@ class Tesselator {
             position_array: position_data.slice(0, vertex_index * 2),
             cap_array: cap_data.slice(0, vertex_index),
             color_array: color_data.slice(0, vertex_index * 4),
+            center_array: center_data.slice(0, vertex_index * 2),
+            dir_array: dir_data.slice(0, vertex_index * 2),
+            halfwidth_array: halfwidth_data.slice(0, vertex_index),
         };
     }
 
@@ -220,22 +243,44 @@ class Tesselator {
         }
 
         const points = polygon.points;
+        const holes = polygon.holes ?? [];
 
-        const points_flattened = new Array(points.length * 2);
+        let total_points = points.length;
+        for (const hole of holes) {
+            total_points += hole.length;
+        }
+
+        const points_flattened = new Array(total_points * 2);
         for (let i = 0; i < points.length; i++) {
             const pt = points[i]!;
             points_flattened[i * 2] = pt.x;
             points_flattened[i * 2 + 1] = pt.y;
         }
 
+        const hole_indices: number[] = [];
+        let point_offset = points.length;
+        for (const hole of holes) {
+            hole_indices.push(point_offset);
+            for (let i = 0; i < hole.length; i++) {
+                const pt = hole[i]!;
+                const idx = point_offset + i;
+                points_flattened[idx * 2] = pt.x;
+                points_flattened[idx * 2 + 1] = pt.y;
+            }
+            point_offset += hole.length;
+        }
+
         // shortcut if the polygon is a single triangle.
-        if (points.length == 3) {
+        if (points.length == 3 && hole_indices.length == 0) {
             polygon.points = [];
             polygon.vertices = new Float32Array(points_flattened);
             return polygon;
         }
 
-        const triangle_indexes = earcut(points_flattened);
+        const triangle_indexes =
+            hole_indices.length > 0
+                ? earcut(points_flattened, hole_indices)
+                : earcut(points_flattened);
 
         const vertices = new Float32Array(triangle_indexes.length * 2);
 
@@ -333,6 +378,9 @@ export class PolylineSet implements IDisposable {
     position_buf: Buffer;
     cap_region_buf: Buffer;
     color_buf: Buffer;
+    center_buf: Buffer;
+    dir_buf: Buffer;
+    halfwidth_buf: Buffer;
     vertex_count: number;
 
     /**
@@ -361,6 +409,9 @@ export class PolylineSet implements IDisposable {
         this.position_buf = this.vao.buffer(this.shader["a_position"], 2);
         this.cap_region_buf = this.vao.buffer(this.shader["a_cap_region"], 1);
         this.color_buf = this.vao.buffer(this.shader["a_color"], 4);
+        this.center_buf = this.vao.buffer(this.shader["a_center"], 2);
+        this.dir_buf = this.vao.buffer(this.shader["a_dir"], 2);
+        this.halfwidth_buf = this.vao.buffer(this.shader["a_half_width"], 1);
         this.vertex_count = 0;
     }
 
@@ -372,6 +423,9 @@ export class PolylineSet implements IDisposable {
         this.position_buf.dispose();
         this.cap_region_buf.dispose();
         this.color_buf.dispose();
+        this.center_buf.dispose();
+        this.dir_buf.dispose();
+        this.halfwidth_buf.dispose();
     }
 
     /**
@@ -389,14 +443,26 @@ export class PolylineSet implements IDisposable {
         const position_data = new Float32Array(vertex_count * 2);
         const cap_data = new Float32Array(vertex_count);
         const color_data = new Float32Array(vertex_count * 4);
+        const center_data = new Float32Array(vertex_count * 2);
+        const dir_data = new Float32Array(vertex_count * 2);
+        const halfwidth_data = new Float32Array(vertex_count);
 
         let position_idx = 0;
         let cap_idx = 0;
         let color_idx = 0;
+        let center_idx = 0;
+        let dir_idx = 0;
+        let halfwidth_idx = 0;
 
         for (const line of lines) {
-            const { position_array, cap_array, color_array } =
-                Tesselator.tesselate_polyline(line);
+            const {
+                position_array,
+                cap_array,
+                color_array,
+                center_array,
+                dir_array,
+                halfwidth_array,
+            } = Tesselator.tesselate_polyline(line);
 
             position_data.set(position_array, position_idx);
             position_idx += position_array.length;
@@ -406,11 +472,23 @@ export class PolylineSet implements IDisposable {
 
             color_data.set(color_array, color_idx);
             color_idx += color_array.length;
+
+            center_data.set(center_array, center_idx);
+            center_idx += center_array.length;
+
+            dir_data.set(dir_array, dir_idx);
+            dir_idx += dir_array.length;
+
+            halfwidth_data.set(halfwidth_array, halfwidth_idx);
+            halfwidth_idx += halfwidth_array.length;
         }
 
         this.position_buf.set(position_data);
         this.cap_region_buf.set(cap_data);
         this.color_buf.set(color_data);
+        this.center_buf.set(center_data);
+        this.dir_buf.set(dir_data);
+        this.halfwidth_buf.set(halfwidth_data);
 
         this.vertex_count = position_idx / 2;
     }
@@ -566,6 +644,9 @@ export enum ShaderTypes {
 }
 
 export class PrimitiveSet implements IDisposable {
+    /** Minimum on-screen stroke width, in device pixels. */
+    static readonly MIN_LINE_WIDTH_PX = 1.0;
+
     #polygons: Polygon[] = [];
     #circles: Circle[] = [];
     #lines: Polyline[] = [];
@@ -689,6 +770,22 @@ export class PrimitiveSet implements IDisposable {
             this.#polyline_set.shader["u_matrix"].mat3f(false, matrix.elements);
             this.#polyline_set.shader["u_depth"].f1(depth);
             this.#polyline_set.shader["u_alpha"].f1(alpha);
+
+            // Device pixels per world unit along the (uniformly scaled)
+            // transform's X axis. Used to keep strokes at least one device
+            // pixel wide regardless of zoom.
+            const e = matrix.elements;
+            const px_per_world =
+                Math.hypot(e[0]!, e[1]!) *
+                (this.gl.drawingBufferWidth / 2);
+            const min_width_world =
+                px_per_world > 0
+                    ? PrimitiveSet.MIN_LINE_WIDTH_PX / px_per_world
+                    : 0;
+            this.#polyline_set.shader["u_min_width_world"]?.f1(
+                min_width_world,
+            );
+
             this.#polyline_set.render();
         }
     }

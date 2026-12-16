@@ -34,6 +34,7 @@ import { FootprintPainter } from "./footprint-painter";
 import { BoardItemPainter } from "./painter-base";
 import { PadPainter } from "./pad-painter";
 import { ZonePainter } from "./zone-painter";
+import { build_board_outline } from "./board-outline";
 
 class LinePainter extends BoardItemPainter {
     classes = [board_items.GrLine, board_items.FpLine];
@@ -696,6 +697,26 @@ export class BoardPainter extends DocumentPainter {
             new FpTextPainter(this, gfx),
             new DimensionPainter(this, gfx),
         ];
+    }
+
+    override paint(document: board_items.KicadPCB) {
+        super.paint(document);
+
+        // Paint the translucent board area fill derived from closed Edge.Cuts
+        // outlines (KiCad's "Board Area Shadow").
+        const layer = this.layers.by_name(LayerNames.board_outline_area);
+        if (!layer) {
+            return;
+        }
+
+        const outlines = build_board_outline(document);
+        this.gfx.start_layer(layer.name);
+        for (const outline of outlines) {
+            this.gfx.polygon(
+                new Polygon(outline.outer, layer.color, outline.holes),
+            );
+        }
+        layer.graphics = this.gfx.end_layer();
     }
 
     // Used to filter out items by net when highlighting nets. Painters
