@@ -465,3 +465,56 @@ test("DSH symbol selection leaves the original schematic sheet click available",
     assert.deepEqual(sheets, ["power.kicad_sch"]);
     assert.deepEqual(operations, []);
 });
+
+test("Ctrl toggles only hits and keeps untouched schematic items in one commit", () => {
+    const { selection, click, drag, operations } = mountHarness();
+    try {
+        const ctrl = { ctrlKey: true };
+        click([100, 60]);
+        const added = click([100, 54], ctrl);
+        assert.deepEqual(added.items.map(item => item.id), ["sym-1", "wire-1"]);
+        const mixed = drag([95, 55], [105, 66], ctrl);
+        assert.equal(mixed.mode, "replace");
+        assert.deepEqual(mixed.items.map(item => item.id), ["wire-1", "junction-1"]);
+        assert.deepEqual(click([100, 54], { metaKey: true }).items.map(item => item.id), ["junction-1"]);
+        click([40, 40], ctrl);
+        assert.equal(operations.length, 4);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("Ctrl uses the latest DSH selection after the host removes a symbol", async (t) => {
+    const { canvas, camera } = mockSchematicMount(t);
+    const document = Object.assign(new EventTarget(), canvas.ownerDocument);
+    document.defaultView.CustomEvent = CustomEvent;
+    canvas.ownerDocument = document;
+    let controller;
+    const commits = [];
+    document.addEventListener("ecad-viewer:selection-v1", ({ detail }) => {
+        detail.connect({
+            onMount(selection) {
+                controller = selection;
+            },
+            onCommit(operation) {
+                commits.push(operation);
+                controller.applySelection(operation.items);
+            },
+        });
+    });
+    const rendered = await renderSchematic(new SchematicParser().parse(source), { canvas, interactive: true });
+    t.after(() => rendered.dispose());
+    const pos = new Vec2(100, 60);
+    const point = camera.world_to_screen(pos);
+    const toggle = () => rendered.viewer.on_click(pos, {
+        button: 0, clientX: point.x, clientY: point.y, ctrlKey: true,
+    });
+    toggle();
+    controller.applySelection([]);
+    toggle();
+    toggle();
+    assert.deepEqual(commits.map(op => op.items.map(item => item.kind)), [
+        ["schematic-symbol"], ["schematic-symbol"], [],
+    ]);
+    assert.deepEqual(commits.map(op => op.mode), ["replace", "replace", "replace"]);
+});

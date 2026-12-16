@@ -1,3 +1,4 @@
+import { selectionKey, selectionOperation } from "./selection-operation";
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
 import { Footprint, Pad } from "../../ecad-viewer-app/src/kicad/board";
@@ -23,9 +24,6 @@ function objectId(data: { tstamp: string; uuid?: unknown }, index: number): stri
     return data.tstamp || "@index:" + index;
 }
 
-function selectionKey(ref: SelectionRef): string {
-    return `${ref.kind}:${ref.id}`;
-}
 type HitMode = "point" | "contained" | "crossing";
 type SelectionHit = Entry & { bounds: BBox };
 type Gesture = {
@@ -52,6 +50,10 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     #clickKinds?: ReadonlySet<PcbSelectionKind>;
     #boxKinds = new Set<PcbSelectionKind>(["pcb-footprint"]);
     #selected = new Set<string>();
+    #highlighted = new Set<string>();
+    focusFootprintId?: string;
+    onSelectionApplied?: () => void;
+    onSelectionDisposed?: () => void;
     #gesture?: Gesture;
     #menu?: HTMLElement;
     #menuAbort?: AbortController;
@@ -172,6 +174,28 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     applySelection(items: readonly SelectionRef[]): void {
         this.#selected = new Set(items.map(selectionKey));
         this.#schedule();
+        this.onSelectionApplied?.();
+    }
+
+    clearLocalSelection(): void {
+        this.#selected.clear();
+        this.#schedule();
+    }
+
+    selectedComponentIds(): string[] {
+        const ids: string[] = [];
+        for (const key of this.#selected) {
+            const item = this.#entries.get(key)?.item;
+            if (item?.kind === "pcb-footprint") {
+                ids.push(item.id);
+            }
+        }
+        return ids;
+    }
+
+    setHighlight(ids: readonly string[]): void {
+        this.#highlighted = new Set(ids.map((id) => selectionKey({ kind: "pcb-footprint", id })));
+        this.#schedule();
     }
 
     readItem(ref: SelectionRef): PcbSelectionItem | undefined {
@@ -252,8 +276,14 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         ctx.setLineDash([]);
         ctx.strokeStyle = "#42d8ff";
         ctx.fillStyle = "rgba(40, 155, 220, .22)";
-        for (const id of this.#selected) {
-            const entry = this.#entries.get(id);
+        let keys = this.#selected;
+        if (this.#selected.size === 0) {
+            keys = this.#highlighted;
+        } else if (this.#highlighted.size > 0) {
+            keys = new Set([...this.#selected, ...this.#highlighted]);
+        }
+        for (const key of keys) {
+            const entry = this.#entries.get(key);
             const bounds = entry && visibleBounds(entry.geometry, visibleLayers, camera);
             if (bounds) {
                 this.#drawBounds(ctx, bounds);
@@ -282,6 +312,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             this.#window.cancelAnimationFrame(this.#frame);
         }
         this.#overlay.remove();
+        this.onSelectionDisposed?.();
+        this.onSelectionDisposed = undefined;
+        this.onSelectionApplied = undefined;
     }
 
     #visibleLayers(): ReadonlySet<string> {
@@ -465,12 +498,11 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
 
     #pointerCancel = (event: PointerEvent) => {
         if (this.#gesture?.pointerId === event.pointerId) {
-            this.#suppressClick = true;
-            this.#finishGesture();
+            this.cancelGesture();
         }
     };
 
-    #windowBlur = () => this.#finishGesture();
+    #windowBlur = () => this.cancelGesture();
 
     #keyDown = (event: KeyboardEvent) => {
         if (event.key !== "Escape" || (!this.#gesture && !this.#menu)) {
@@ -478,10 +510,16 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         }
         event.preventDefault();
         event.stopPropagation();
-        this.#suppressClick ||= this.#gesture !== undefined;
-        this.#finishGesture();
-        this.#closeMenu();
+        this.cancelGesture();
     };
+
+    cancelGesture(): void {
+        this.#closeMenu();
+        if (this.#gesture) {
+            this.#suppressClick = true;
+            this.#finishGesture();
+        }
+    }
 
     #finishGesture(): void {
         const gesture = this.#gesture;
@@ -506,13 +544,10 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     };
 
     #commit(items: readonly PcbSelectionItem[], event: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">): void {
-        const remove = event.shiftKey && (event.ctrlKey || event.metaKey);
-        if (remove && items.length === 0) {
+        const operation = selectionOperation(items, event, this.#selected, this.#entries);
+        if (!operation) {
             return;
         }
-        const operation: RendererSelectionOperation<PcbSelectionItem> = remove
-            ? { mode: "remove", items: items.map(({ kind, id }) => ({ kind, id })) }
-            : { mode: event.shiftKey ? "add" : "replace", items };
         if (this.applyLocally) {
             this.#applyLocally(operation);
         }
@@ -541,6 +576,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             }
         }
         this.#schedule();
+        this.onSelectionApplied?.();
     }
 
     #commitClick(
@@ -549,14 +585,22 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         inspection: false | "selected-object" | "pad",
     ): void {
         const removing = event.shiftKey && (event.ctrlKey || event.metaKey);
-        if (inspection && !removing && (entry || !event.shiftKey)) {
+        if (inspection && !removing && (entry || (!event.shiftKey && !event.ctrlKey && !event.metaKey))) {
             const node = entry?.node;
             const selectedItem = inspection === "pad" && node instanceof Footprint
                 ? this.#padUnderPointer(node, event) ?? node
                 : node ?? null;
             this.viewer.dispatchEvent(new KiCanvasSelectEvent({ item: selectedItem, previous: null }));
         }
-        this.#commit(entry ? [entry.item] : [], event);
+        // Only a pointer pick has a focus item. Box selections use the whole group.
+        if (entry?.item.kind === "pcb-footprint") {
+            this.focusFootprintId = entry.item.id;
+        }
+        try {
+            this.#commit(entry ? [entry.item] : [], event);
+        } finally {
+            this.focusFootprintId = undefined;
+        }
     }
 
     #padUnderPointer(footprint: Footprint, event: MouseEvent): Pad | undefined {

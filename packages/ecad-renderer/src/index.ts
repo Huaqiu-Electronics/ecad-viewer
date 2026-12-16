@@ -4,6 +4,15 @@ export { renderSchematic, renderPcb } from "./render";
 export { loadProjectZip } from "./project";
 export { renderProjectFromZip } from "./project-render";
 export { createRendererClient, createRendererWorker } from "./worker";
+export {
+    createCrossProbeMediator,
+    type CrossProbeMediator,
+} from "./cross-probe/mediator";
+export type {
+    CrossProbeProject,
+    CrossProbeSheet,
+} from "./cross-probe/matching";
+
 export type {
     EntityRef,
     Footprint,

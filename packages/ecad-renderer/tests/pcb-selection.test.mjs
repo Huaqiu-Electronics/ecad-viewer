@@ -324,3 +324,19 @@ test("a filtered PCB click reports the same object to the preview and selection 
         selection.dispose();
     }
 });
+test("Ctrl click and box toggle footprints once without selecting passive highlights", () => {
+    const { selection, click, drag, operations } = mountHarness();
+    try {
+        const ctrl = { ctrlKey: true };
+        selection.setHighlight(["fp-1"]);
+        assert.deepEqual(click([40, 34], ctrl).items.map(item => item.id), ["fp-1"]);
+        click([20, 20], ctrl);
+        assert.equal(operations.length, 1);
+        assert.deepEqual(click([40, 34], ctrl), { mode: "replace", items: [] });
+        assert.deepEqual(drag([38, 32], [42, 48], ctrl), ["J1"]);
+        assert.deepEqual(drag([42, 48], [38, 32], ctrl), []);
+        assert.equal(operations.length, 4);
+    } finally {
+        selection.dispose();
+    }
+});

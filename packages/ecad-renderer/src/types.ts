@@ -1,3 +1,4 @@
+import type { CrossProbeMediator } from "./cross-probe/mediator";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
 
 /** Existing parser POD types; no renderer-specific model is introduced. */
@@ -87,6 +88,11 @@ export interface SchematicPreviewSymbolItem extends SelectionItem<"schematic-sym
 }
 
 export interface SchematicRenderOptions extends RenderOptions {
+    /** Distinct selected footprints per matching sheet instance, keyed by its full path. */
+    onCrossProbeSheets?: (counts: ReadonlyMap<string, number>) => void;
+    /** Opt in to PCB-driven navigation. Open this instance if it differs from the current sheet. */
+    onCrossProbeFocus?: (sheetPath: string) => void;
+    crossProbe?: CrossProbeMediator;
     selection?: {
         onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
     };
@@ -184,6 +190,7 @@ export interface RenderOptions {
 }
 
 export interface PcbRenderOptions extends RenderOptions {
+    crossProbe?: CrossProbeMediator;
     selection?: Omit<ViewerSelectionHandlers<PcbSelectionItem>, "onMount">;
 }
 

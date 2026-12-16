@@ -11,7 +11,7 @@ test("published package exposes the four POD rendering entrypoints", async () =>
     for (const key of [".", "./symbol", "./footprint", "./schematic", "./pcb", "./project", "./worker"])
         assert.ok(manifest.exports[key]);
     const renderer = await readFile(new URL("../dist/index.js", import.meta.url), "utf8");
-    for (const key of ["renderSymbol", "renderFootprint", "renderSchematic", "renderPcb", "renderProjectFromZip", "loadProjectZip"])
+    for (const key of ["createCrossProbeMediator", "renderSymbol", "renderFootprint", "renderSchematic", "renderPcb", "renderProjectFromZip", "loadProjectZip"])
         assert.match(renderer, new RegExp(`export\\s*\\{[^}]*${key}`));
 });
 
