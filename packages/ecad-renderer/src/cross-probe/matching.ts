@@ -139,8 +139,19 @@ function footprintReference(fp: boardProto.I_Footprint) {
     return reference?.trim() ?? "";
 }
 
+interface ProbePage {
+    readonly toPcb: ReadonlyMap<string, string>;
+    readonly toSchematic: ReadonlyMap<string, readonly string[]>;
+}
+
+export interface ProbeIndex {
+    readonly rootUuid: string;
+    readonly sheetPaths: readonly string[];
+    readonly pages: ReadonlyMap<string, ProbePage>;
+}
+
 /** Build both directions from the same verified pairs, scoped to this review. */
-export function createProbeIndex(project: CrossProbeProject, board: boardProto.I_KicadPCB) {
+export function createProbeIndex(project: CrossProbeProject, board: boardProto.I_KicadPCB): ProbeIndex {
     const { symbols, complete } = readSymbols(project);
     const byPath = group(symbols, (symbol) => symbol.path);
     const byReference = group(symbols, (symbol) => symbol.reference);
@@ -192,40 +203,42 @@ export function createProbeIndex(project: CrossProbeProject, board: boardProto.I
         }
     }
 
-    function pageFor(sheetPath: string) {
-        const key = normalize(sheetPath, project.rootUuid);
-        return key === undefined ? undefined : pages.get(key);
-    }
+    return { rootUuid: project.rootUuid, sheetPaths: project.sheets.map(sheet => sheet.sheetPath), pages };
+}
 
-    return {
-        footprintCounts(ids: readonly string[]): ReadonlyMap<string, number> {
-            const selected = new Set(ids);
-            const counts = new Map<string, number>();
-            for (const { sheetPath } of project.sheets) {
-                const footprints = pageFor(sheetPath)?.toSchematic;
-                if (!footprints) {
-                    continue;
-                }
-                // A multi-unit symbol may have several highlights for one footprint.
-                let count = 0;
-                for (const id of footprints.keys()) {
-                    if (selected.has(id)) {
-                        count++;
-                    }
-                }
-                if (count > 0) {
-                    counts.set(sheetPath, count);
-                }
+function pageFor(index: ProbeIndex, sheetPath: string) {
+    const key = normalize(sheetPath, index.rootUuid);
+    return key === undefined ? undefined : index.pages.get(key);
+}
+
+export function footprintCounts(index: ProbeIndex, ids: readonly string[]): ReadonlyMap<string, number> {
+    const selected = new Set(ids);
+    const counts = new Map<string, number>();
+    for (const sheetPath of index.sheetPaths) {
+        const footprints = pageFor(index, sheetPath)?.toSchematic;
+        if (!footprints) {
+            continue;
+        }
+        // A multi-unit symbol may have several highlights for one footprint.
+        let count = 0;
+        for (const id of footprints.keys()) {
+            if (selected.has(id)) {
+                count++;
             }
-            return counts;
-        },
-        toPcb(sheetPath: string, ids: readonly string[]): string[] {
-            const page = pageFor(sheetPath);
-            return [...new Set(ids.flatMap((id) => page?.toPcb.get(id) ?? []))];
-        },
-        toSchematic(sheetPath: string, ids: readonly string[]): string[] {
-            const page = pageFor(sheetPath);
-            return [...new Set(ids)].flatMap((id) => page?.toSchematic.get(id) ?? []);
-        },
-    };
+        }
+        if (count > 0) {
+            counts.set(sheetPath, count);
+        }
+    }
+    return counts;
+}
+
+export function toPcb(index: ProbeIndex, sheetPath: string, ids: readonly string[]): string[] {
+    const page = pageFor(index, sheetPath);
+    return [...new Set(ids.flatMap(id => page?.toPcb.get(id) ?? []))];
+}
+
+export function toSchematic(index: ProbeIndex, sheetPath: string, ids: readonly string[]): string[] {
+    const page = pageFor(index, sheetPath);
+    return [...new Set(ids)].flatMap(id => page?.toSchematic.get(id) ?? []);
 }

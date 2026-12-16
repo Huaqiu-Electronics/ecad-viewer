@@ -1,5 +1,5 @@
 import type { Pcb } from "../types";
-import { createProbeIndex, type CrossProbeProject } from "./matching";
+import { createProbeIndex, footprintCounts, toPcb, toSchematic, type CrossProbeProject, type ProbeIndex } from "./matching";
 
 interface ProbeControl {
     onSelectionApplied?: () => void;
@@ -25,7 +25,7 @@ export class CrossProbeMediator {
     #pcb?: Binding;
     #schematic?: Binding;
     #source?: Binding;
-    #index?: ReturnType<typeof createProbeIndex>;
+    #index?: ProbeIndex;
     #disposed = false;
     #navigate = false;
     #focusId?: string;
@@ -73,7 +73,13 @@ export class CrossProbeMediator {
     #projectSelection() {
         const pcb = this.#pcb;
         const sch = this.#schematic;
-        if (!this.#source || pcb?.kind !== "pcb" || sch?.kind !== "schematic" || !pcb.control || !sch.control) {
+        if (
+            !this.#source ||
+            pcb?.kind !== "pcb" ||
+            sch?.kind !== "schematic" ||
+            !pcb.control ||
+            !sch.control
+        ) {
             return;
         }
         const fromBoard = this.#source === pcb;
@@ -88,13 +94,14 @@ export class CrossProbeMediator {
         }
         try {
             this.#index ??= createProbeIndex(this.project, pcb.board);
+            const index = this.#index;
             if (!fromBoard) {
-                target.setHighlight(this.#index.toPcb(sch.sheetPath, ids));
+                target.setHighlight(toPcb(index, sch.sheetPath, ids));
                 return;
             }
 
-            sch.onSheets?.(this.#index.footprintCounts(ids));
-            const current = this.#index.toSchematic(sch.sheetPath, ids);
+            sch.onSheets?.(footprintCounts(index, ids));
+            const current = toSchematic(index, sch.sheetPath, ids);
             target.setHighlight(current);
             if (!sch.onFocus) {
                 return;
@@ -105,10 +112,9 @@ export class CrossProbeMediator {
                 this.#navigate = false;
                 const focus = this.#focusId;
                 const wanted = focus && ids.includes(focus) ? [focus] : ids;
-                const index = this.#index;
-                if (!index.toSchematic(sch.sheetPath, wanted).length) {
+                if (!toSchematic(index, sch.sheetPath, wanted).length) {
                     const next = this.project.sheets.find(sheet =>
-                        index.toSchematic(sheet.sheetPath, wanted).length > 0);
+                        toSchematic(index, sheet.sheetPath, wanted).length > 0);
                     if (next) {
                         sch.onFocus(next.sheetPath);
                         return;

@@ -150,9 +150,7 @@ export async function renderSchematicDocument(
             return { ...result, selection: undefined };
         }
         if (options.selection || (probe && !selectionRegistration)) {
-            const selection = selectable.enableSelection(schematicDocument, schematic, options.selection ?? {
-                onCommit() { /* Local selection already updates the paired viewer. */ },
-            });
+            const selection = selectable.enableSelection(schematicDocument, schematic, options.selection);
             probe?.attach(selection);
             return { ...result, selection };
         }
@@ -235,9 +233,7 @@ export async function renderBoard(
         });
     }
     const probe = options.interactive === false ? undefined : options.crossProbe?.begin({ kind: "pcb", board: pcb });
-    const selectionHandlers = options.selection ?? selectionRegistration?.handlers ?? (probe && {
-        onCommit() { /* Local selection already updates the paired viewer. */ },
-    });
+    const selectionHandlers = options.selection ?? selectionRegistration?.handlers;
 
     let viewer: RoutingBoardViewer | undefined;
     try {
@@ -252,13 +248,13 @@ export async function renderBoard(
         const boardDocument = new KicadPCB("board.kicad_pcb", renderModel);
         viewer = new RoutingBoardViewer(
             canvas,
-            options.interactive ?? Boolean(selectionHandlers),
+            options.interactive ?? Boolean(selectionHandlers ?? probe),
             themes.default.board,
             pcb.vias,
         );
         const rendered = await mount(viewer, boardDocument as never, canvas);
         const result = { ...rendered, routing: viewer };
-        if (!selectionHandlers) {
+        if (!selectionHandlers && !probe) {
             return { ...result, selection: undefined };
         }
 

@@ -78,7 +78,7 @@ function createRecordingContext() {
     });
 }
 
-function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(100, 60), 4)) {
+function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(100, 60), 4), localOnly = false) {
     const original = new SchematicParser().parse(schematicSource);
     const schematic = new KicadSch("fixture.kicad_sch", original);
     const theme = themes.default.schematic;
@@ -119,7 +119,7 @@ function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(40
     const operations = [];
     const dragStarts = [];
     const viewer = { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} };
-    const selection = new SchematicSelection(viewer, schematic, original, painter, {
+    const selection = new SchematicSelection(viewer, schematic, original, painter, localOnly ? undefined : {
         onCommit: (operation) => operations.push(operation),
         onDragStart: () => dragStarts.push(operations.length),
     }, true);
@@ -517,4 +517,17 @@ test("Ctrl uses the latest DSH selection after the host removes a symbol", async
         ["schematic-symbol"], ["schematic-symbol"], [],
     ]);
     assert.deepEqual(commits.map(op => op.mode), ["replace", "replace", "replace"]);
+});
+
+test("schematic applies selection for cross-probing without host callbacks", () => {
+    const { selection, click } = mountHarness(undefined, undefined, true);
+    const applied = [];
+    selection.onSelectionApplied = () => applied.push(selection.selectedComponentIds());
+    try {
+        click([100, 60]);
+        click([100, 60], { ctrlKey: true });
+        assert.deepEqual(applied, [["sym-1"], []]);
+    } finally {
+        selection.dispose();
+    }
 });

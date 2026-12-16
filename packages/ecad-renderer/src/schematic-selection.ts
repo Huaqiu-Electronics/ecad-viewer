@@ -1,4 +1,4 @@
-import { selectionKey, selectionOperation } from "./selection-operation";
+import { selectionKey, selectionOperation, visibleSelectionKeys } from "./selection-operation";
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
 import type { Camera2 } from "../../ecad-viewer-app/src/base/math";
@@ -98,7 +98,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         sch: KicadSch,
         original: Schematic,
         private readonly painter: SchematicPainter,
-        private readonly options: Options,
+        private readonly options: Options | undefined,
         interactive: boolean,
         private readonly applyLocally = true,
     ) {
@@ -311,13 +311,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         const camera = this.viewer.viewport.camera;
         ctx.strokeStyle = "#42d8ff";
         ctx.fillStyle = "rgba(40, 155, 220, .22)";
-        let keys = this.#selected;
-        if (this.#selected.size === 0) {
-            keys = this.#highlighted;
-        } else if (this.#highlighted.size > 0) {
-            keys = new Set([...this.#selected, ...this.#highlighted]);
-        }
-        for (const key of keys) {
+        for (const key of visibleSelectionKeys(this.#selected, this.#highlighted)) {
             const entry = this.#entries.get(key);
             const bounds = entry && this.#screenBounds(entry, camera);
             if (bounds) {
@@ -470,7 +464,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             this.viewer.canvas.setPointerCapture(event.pointerId);
             this.#suppressClick = true;
             if (this.#kinds.size > 0) {
-                this.options.onDragStart?.();
+                this.options?.onDragStart?.();
             }
         }
         if (gesture.phase === "dragging") {
@@ -495,7 +489,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             return;
         }
         if (gesture.phase === "pressed") {
-            this.options.onDragStart?.();
+            this.options?.onDragStart?.();
         }
         this.#commit(this.#hits(rectangle, crossing ? "crossing" : "contained").map(({ item }) => item), event);
     };
@@ -543,7 +537,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         if (this.applyLocally) {
             this.#applyLocally(operation);
         }
-        this.options.onCommit(operation);
+        this.options?.onCommit(operation);
     }
 
     /**
@@ -588,7 +582,7 @@ export class SchematicSelectionViewer extends SchematicViewer {
     enableSelection(
         sch: KicadSch,
         original: Schematic,
-        options: Options,
+        options: Options | undefined,
         lifetime?: AbortController,
     ): SchematicSelection {
         this.#selection = new SchematicSelection(
