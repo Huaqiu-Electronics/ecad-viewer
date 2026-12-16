@@ -226,7 +226,7 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
     enableSelection(
         board: KicadPCB,
         originalBoard: Pcb,
-        options: NonNullable<PcbRenderOptions["selection"]>,
+        options: PcbRenderOptions["selection"],
         lifetime?: AbortController,
     ) {
         this.#selection = new PcbSelection(

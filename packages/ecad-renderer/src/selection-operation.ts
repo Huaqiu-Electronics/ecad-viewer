@@ -4,6 +4,19 @@ export function selectionKey(ref: EntityRef): string {
     return `${ref.kind}:${ref.id}`;
 }
 
+export function visibleSelectionKeys(
+    selected: ReadonlySet<string>,
+    highlighted: ReadonlySet<string>,
+): ReadonlySet<string> {
+    if (selected.size === 0) {
+        return highlighted;
+    }
+    if (highlighted.size === 0) {
+        return selected;
+    }
+    return new Set([...selected, ...highlighted]);
+}
+
 export function selectionOperation<Item extends EntityRef>(
     hits: readonly Item[],
     event: Pick<MouseEvent, "shiftKey" | "ctrlKey" | "metaKey">,

@@ -1,4 +1,4 @@
-import { selectionKey, selectionOperation } from "./selection-operation";
+import { selectionKey, selectionOperation, visibleSelectionKeys } from "./selection-operation";
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
 import { Footprint, Pad } from "../../ecad-viewer-app/src/kicad/board";
@@ -67,7 +67,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         board: KicadPCB,
         originalBoard: Pcb,
         private readonly painter: BoardPainter,
-        private readonly options: Options,
+        private readonly options: Options | undefined,
         interactive: boolean,
         private readonly applyLocally = true,
     ) {
@@ -276,13 +276,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         ctx.setLineDash([]);
         ctx.strokeStyle = "#42d8ff";
         ctx.fillStyle = "rgba(40, 155, 220, .22)";
-        let keys = this.#selected;
-        if (this.#selected.size === 0) {
-            keys = this.#highlighted;
-        } else if (this.#highlighted.size > 0) {
-            keys = new Set([...this.#selected, ...this.#highlighted]);
-        }
-        for (const key of keys) {
+        for (const key of visibleSelectionKeys(this.#selected, this.#highlighted)) {
             const entry = this.#entries.get(key);
             const bounds = entry && visibleBounds(entry.geometry, visibleLayers, camera);
             if (bounds) {
@@ -429,7 +423,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             this.viewer.canvas.setPointerCapture(event.pointerId);
             this.#suppressClick = true;
             if (this.#boxKinds.size > 0) {
-                this.options.onDragStart?.();
+                this.options?.onDragStart?.();
             }
         }
         if (gesture.phase === "dragging") {
@@ -458,7 +452,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             return;
         }
         if (gesture.phase === "pressed") {
-            this.options.onDragStart?.();
+            this.options?.onDragStart?.();
         }
         const hitMode = crossing ? "crossing" : "contained";
         const hits = this.#findHits(rectangle, hitMode, this.#boxKinds);
@@ -551,7 +545,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         if (this.applyLocally) {
             this.#applyLocally(operation);
         }
-        this.options.onCommit(operation);
+        this.options?.onCommit(operation);
     }
 
     /**

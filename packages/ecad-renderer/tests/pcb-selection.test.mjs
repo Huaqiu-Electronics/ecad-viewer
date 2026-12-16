@@ -36,7 +36,7 @@ const source = `(kicad_pcb (version 20240108) (generator pcbnew)
         (pad "2" smd rect (at 6 0 90) (size 2 2) (layers "F.Cu"))
         (pad "3" smd circle (at 0 0) (size 2 2) (layers "B.Cu"))))`;
 
-function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(40, 40), 4)) {
+function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(40, 40), 4), localOnly = false) {
     const original = new BoardParser().parse(boardSource);
     const board = new KicadPCB("fixture.kicad_pcb", new BoardParser().parse(boardSource));
     const theme = themes.default.board;
@@ -74,7 +74,7 @@ function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 4
     const operations = [];
     const viewer = Object.assign(new EventTarget(), { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} });
     const painter = new BoardPainter(new NullRenderer(), layers, theme);
-    const selection = new PcbSelection(viewer, board, original, painter, {
+    const selection = new PcbSelection(viewer, board, original, painter, localOnly ? undefined : {
         onCommit: (operation) => operations.push(operation),
     }, true);
     const drag = (start, end, modifiers = {}) => {
@@ -336,6 +336,19 @@ test("Ctrl click and box toggle footprints once without selecting passive highli
         assert.deepEqual(drag([38, 32], [42, 48], ctrl), ["J1"]);
         assert.deepEqual(drag([42, 48], [38, 32], ctrl), []);
         assert.equal(operations.length, 4);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("pcb applies selection for cross-probing without host callbacks", () => {
+    const { selection, click } = mountHarness(undefined, undefined, true);
+    const applied = [];
+    selection.onSelectionApplied = () => applied.push(selection.selectedComponentIds());
+    try {
+        click([40, 34]);
+        click([40, 34], { ctrlKey: true });
+        assert.deepEqual(applied, [["fp-1"], []]);
     } finally {
         selection.dispose();
     }
