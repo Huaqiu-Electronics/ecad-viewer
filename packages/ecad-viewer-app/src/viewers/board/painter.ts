@@ -22,6 +22,10 @@ import {
     LayerSet,
     ViewLayer,
     copper_layers_between,
+    is_track_netname_layer,
+    is_via_netname_layer,
+    track_netname_layer_for,
+    via_netname_layer_for,
     virtual_layer_for,
 } from "./layers";
 import type { BoardTheme } from "../../kicad";
@@ -35,6 +39,18 @@ import { BoardItemPainter } from "./painter-base";
 import { PadPainter } from "./pad-painter";
 import { ZonePainter } from "./zone-painter";
 import { build_board_outline } from "./board-outline";
+import { create_pad_clearance_resolver } from "./pad-clearance";
+import {
+    paint_arc_netname,
+    paint_track_netname,
+    paint_via_netname,
+    short_net_name,
+} from "./trace-via-labels";
+import {
+    paint_locked_track_arc_shadow,
+    paint_locked_track_shadow,
+    paint_locked_via_shadow,
+} from "./track-locked-shadow";
 
 class LinePainter extends BoardItemPainter {
     classes = [board_items.GrLine, board_items.FpLine];
@@ -159,10 +175,31 @@ class TraceSegmentPainter extends BoardItemPainter {
     classes = [board_items.LineSegment];
 
     layers_for(item: board_items.LineSegment) {
-        return [item.layer];
+        const layers = [
+            item.layer,
+            track_netname_layer_for(item.layer, item.width),
+        ];
+        if (item.locked) {
+            layers.push(LayerNames.locked_item_shadow);
+        }
+        return layers;
     }
 
     paint(layer: ViewLayer, s: board_items.LineSegment) {
+        if (layer.name === LayerNames.locked_item_shadow) {
+            if (!this.view_painter.layers.by_name(s.layer)?.visible) return;
+            paint_locked_track_shadow(this.gfx, s, layer.color);
+            return;
+        }
+
+        if (is_track_netname_layer(layer.name)) {
+            if (this.filter_net && s.net !== this.filter_net) return;
+            if (!s.net || s.net <= 0) return;
+            const netname = short_net_name(this.board?.getNetName(s.net));
+            paint_track_netname(this.gfx, s, netname, layer.color);
+            return;
+        }
+
         let color = layer.color;
         if (this.filter_net) {
             color = this.color_for(s.layer);
@@ -180,10 +217,31 @@ class TraceArcPainter extends BoardItemPainter {
     classes = [board_items.ArcSegment];
 
     layers_for(item: board_items.ArcSegment) {
-        return [item.layer];
+        const layers = [
+            item.layer,
+            track_netname_layer_for(item.layer, item.width),
+        ];
+        if (item.locked) {
+            layers.push(LayerNames.locked_item_shadow);
+        }
+        return layers;
     }
 
     paint(layer: ViewLayer, a: board_items.ArcSegment) {
+        if (layer.name === LayerNames.locked_item_shadow) {
+            if (!this.view_painter.layers.by_name(a.layer)?.visible) return;
+            paint_locked_track_arc_shadow(this.gfx, a, layer.color);
+            return;
+        }
+
+        if (is_track_netname_layer(layer.name)) {
+            if (this.filter_net && a.net !== this.filter_net) return;
+            if (!a.net || a.net <= 0) return;
+            const netname = short_net_name(this.board?.getNetName(a.net));
+            paint_arc_netname(this.gfx, a, netname, layer.color);
+            return;
+        }
+
         let color = layer.color;
         if (this.filter_net && a.net !== this.filter_net)
             color = Color.dark_gray;
@@ -198,14 +256,18 @@ class ViaPainter extends BoardItemPainter {
     classes = [board_items.Via];
 
     layers_for(v: board_items.Via): string[] {
+        let layers: string[];
+        const start_layer = v.layers ? v.layers[0]! : "F.Cu";
+        const end_layer = v.layers ? v.layers[1]! : "B.Cu";
+
         if (v.layers) {
             // blind/buried vias have two layers - the start and end layer,
             // and should only be drawn on the layers they're actually on.
-            const layers = [];
+            layers = [];
 
             for (const cu_layer of copper_layers_between(
-                v.layers[0]!,
-                v.layers[1]!,
+                start_layer,
+                end_layer,
             )) {
                 layers.push(
                     virtual_layer_for(
@@ -220,13 +282,46 @@ class ViaPainter extends BoardItemPainter {
                     ),
                 );
             }
-            return layers;
         } else {
-            return [LayerNames.via_holes, LayerNames.via_holewalls];
+            layers = [LayerNames.via_holes, LayerNames.via_holewalls];
         }
+
+        for (const cu_layer of copper_layers_between(start_layer, end_layer)) {
+            layers.push(
+                virtual_layer_for(
+                    cu_layer,
+                    CopperVirtualLayerNames.via_copper,
+                ),
+            );
+        }
+
+        if (v.locked) {
+            layers.push(LayerNames.locked_item_shadow);
+        }
+
+        layers.push(via_netname_layer_for(v.size));
+
+        return layers;
     }
 
     paint(layer: ViewLayer, v: board_items.Via) {
+        if (layer.name === LayerNames.locked_item_shadow) {
+            if (
+                !this.view_painter.layers.by_name(LayerNames.via_holes)?.visible
+            )
+                return;
+            paint_locked_via_shadow(this.gfx, v, layer.color);
+            return;
+        }
+
+        if (is_via_netname_layer(layer.name)) {
+            if (this.filter_net && v.net !== this.filter_net) return;
+            if (!v.net || v.net <= 0) return;
+            const netname = short_net_name(this.board?.getNetName(v.net));
+            paint_via_netname(this.gfx, v, netname, layer.color);
+            return;
+        }
+
         let color = layer.color;
 
         if (this.filter_net) {
@@ -234,10 +329,24 @@ class ViaPainter extends BoardItemPainter {
             else color = Color.cyan;
         }
 
-        if (
-            layer.name.endsWith("HoleWalls") ||
-            BoardItemPainter.is_interactive_layer(layer.name)
-        ) {
+        if (layer.name.endsWith(CopperVirtualLayerNames.via_copper)) {
+            // Via copper annulus for this copper layer. The hole and hole
+            // wall layers are painted above this and cover the inner part.
+            this.gfx.circle(new Circle(v.at.position, v.size / 2, color));
+        } else if (layer.name.endsWith("HoleWalls")) {
+            // KiCad draws a thin plated hole wall ring:
+            // HoleWallThickness (0.020mm) * HoleWallPaintingMultiplier (1.5).
+            const drill_radius = v.drill / 2;
+            const max_radius = v.size / 2;
+            let thickness = 0.020 * 1.5;
+            if (drill_radius + thickness > max_radius) {
+                thickness = max_radius - drill_radius;
+            }
+            if (thickness <= 0) return;
+            this.gfx.circle(
+                new Circle(v.at.position, drill_radius + thickness, color),
+            );
+        } else if (BoardItemPainter.is_interactive_layer(layer.name)) {
             this.gfx.circle(new Circle(v.at.position, v.size / 2, color));
         } else if (layer.name.endsWith("Holes")) {
             this.gfx.circle(new Circle(v.at.position, v.drill / 2, color));
@@ -678,9 +787,18 @@ class DimensionPainter extends BoardItemPainter {
 
 export class BoardPainter extends DocumentPainter {
     override theme: BoardTheme;
+    #pad_clearance_for: (pad: board_items.Pad) => number;
+    #board: board_items.KicadPCB | undefined;
 
-    constructor(gfx: Renderer, layers: LayerSet, theme: BoardTheme) {
+    constructor(
+        gfx: Renderer,
+        layers: LayerSet,
+        theme: BoardTheme,
+        project_settings?: unknown,
+    ) {
         super(gfx, layers, theme);
+        this.#pad_clearance_for =
+            create_pad_clearance_resolver(project_settings);
         this.painter_list = [
             new LinePainter(this, gfx),
             new RectPainter(this, gfx),
@@ -700,6 +818,7 @@ export class BoardPainter extends DocumentPainter {
     }
 
     override paint(document: board_items.KicadPCB) {
+        this.#board = document;
         super.paint(document);
 
         // Paint the translucent board area fill derived from closed Edge.Cuts
@@ -717,6 +836,14 @@ export class BoardPainter extends DocumentPainter {
             );
         }
         layer.graphics = this.gfx.end_layer();
+    }
+
+    pad_clearance_for(pad: board_items.Pad): number {
+        return this.#pad_clearance_for(pad);
+    }
+
+    get board(): board_items.KicadPCB | undefined {
+        return this.#board;
     }
 
     // Used to filter out items by net when highlighting nets. Painters

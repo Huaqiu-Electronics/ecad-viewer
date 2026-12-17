@@ -5,10 +5,24 @@ import * as board_items from "../../kicad/board";
 import {
     CopperVirtualLayerNames,
     LayerNames,
+    LayerSet,
     ViewLayer,
     virtual_layer_for,
 } from "./layers";
 import { BoardItemPainter } from "./painter-base";
+import { is_solder_mask_layer, paint_pad_mask } from "./pad-mask";
+import {
+    DEFAULT_PAD_CLEARANCE,
+    is_pad_clearance_layer,
+    pad_copper_layer_names,
+    paint_pad_clearance,
+} from "./pad-clearance";
+import {
+    is_pad_label_layer,
+    is_pad_netname_layer,
+    pad_label_layers_for,
+    paint_pad_label,
+} from "./pad-labels";
 
 export class PadPainter extends BoardItemPainter {
     classes = [board_items.Pad];
@@ -26,9 +40,15 @@ export class PadPainter extends BoardItemPainter {
             } else if (layer == "*.Paste") {
                 layers.push(LayerNames.f_paste);
                 layers.push(LayerNames.b_paste);
-            } else if (layer == LayerNames.f_mask || layer == LayerNames.b_mask) {
+            } else if (
+                layer == LayerNames.f_mask ||
+                layer == LayerNames.b_mask
+            ) {
                 layers.push(layer);
-            } else if (layer == LayerNames.f_paste || layer == LayerNames.b_paste) {
+            } else if (
+                layer == LayerNames.f_paste ||
+                layer == LayerNames.b_paste
+            ) {
                 layers.push(layer);
             } else if (
                 layer == LayerNames.f_silks ||
@@ -67,6 +87,26 @@ export class PadPainter extends BoardItemPainter {
                 break;
         }
 
+        const layer_set = this.view_painter.layers as LayerSet;
+        const copper_layers = Array.from(
+            layer_set.copper_layers(),
+            (layer) => layer.name,
+        );
+        for (const copper_layer of pad_copper_layer_names(pad, copper_layers)) {
+            layers.push(
+                virtual_layer_for(
+                    copper_layer,
+                    CopperVirtualLayerNames.pad_clearance,
+                ),
+            );
+        }
+
+        const label_layers = pad_label_layers_for(pad, copper_layers);
+        if (label_layers) {
+            layers.push(label_layers.numbers);
+            layers.push(label_layers.netnames);
+        }
+
         return layers;
     }
 
@@ -77,6 +117,49 @@ export class PadPainter extends BoardItemPainter {
         if (this.filter_net) {
             if (pad.net?.number === this.filter_net) color = this.color_cache;
             else color = this.color_cache.grayscale;
+        }
+
+        if (is_solder_mask_layer(layer.name)) {
+            paint_pad_mask(this.gfx, pad, color);
+            return;
+        }
+
+        if (is_pad_clearance_layer(layer.name)) {
+            const view_painter = this.view_painter as unknown as {
+                pad_clearance_for?: (pad: board_items.Pad) => number;
+            };
+            const clearance =
+                view_painter.pad_clearance_for?.(pad) ?? DEFAULT_PAD_CLEARANCE;
+            paint_pad_clearance(this.gfx, pad, clearance, color);
+            return;
+        }
+
+        if (is_pad_label_layer(layer.name)) {
+            const layer_set = this.view_painter.layers as LayerSet;
+            const copper_layers = Array.from(
+                layer_set.copper_layers(),
+                (layer) => layer.name,
+            );
+            const has_visible_copper = pad_copper_layer_names(
+                pad,
+                copper_layers,
+            ).some((copper_layer) => layer_set.by_name(copper_layer)?.visible);
+
+            if (!has_visible_copper) {
+                return;
+            }
+
+            paint_pad_label(
+                this.gfx,
+                pad,
+                color,
+                {
+                    show_pad_numbers: true,
+                    show_pad_net_names: true,
+                },
+                is_pad_netname_layer(layer.name) ? "netnames" : "numbers",
+            );
+            return;
         }
 
         const position_mat = Matrix3.translation(

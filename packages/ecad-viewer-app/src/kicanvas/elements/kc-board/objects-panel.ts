@@ -16,6 +16,10 @@ import "./objects-visibility-ctrl";
 export class KCBoardObjectsPanelElement extends KCUIElement {
     viewer: BoardViewer;
     #check_highlight_track: HTMLInputElement;
+    #check_pad_clearance: HTMLInputElement;
+    #check_pad_numbers: HTMLInputElement;
+    #check_pad_net_names: HTMLInputElement;
+    #check_track_net_names: HTMLInputElement;
     static override styles = [
         ...KCUIElement.styles,
         css`
@@ -92,6 +96,43 @@ export class KCBoardObjectsPanelElement extends KCUIElement {
             );
         });
 
+        this.#check_pad_clearance = html` <input
+            type="checkbox"
+            name="pad-clearance"
+            checked="${this.viewer.show_pad_clearance}" />` as HTMLInputElement;
+
+        this.#check_pad_clearance.addEventListener("change", () => {
+            this.viewer.show_pad_clearance = this.#check_pad_clearance.checked;
+        });
+
+        this.#check_pad_numbers = html` <input
+            type="checkbox"
+            name="pad-numbers"
+            checked="${this.viewer.show_pad_numbers}" />` as HTMLInputElement;
+
+        this.#check_pad_numbers.addEventListener("change", () => {
+            this.viewer.show_pad_numbers = this.#check_pad_numbers.checked;
+        });
+
+        this.#check_pad_net_names = html` <input
+            type="checkbox"
+            name="pad-net-names"
+            checked="${this.viewer.show_pad_net_names}" />` as HTMLInputElement;
+
+        this.#check_pad_net_names.addEventListener("change", () => {
+            this.viewer.show_pad_net_names = this.#check_pad_net_names.checked;
+        });
+
+        this.#check_track_net_names = html` <input
+            type="checkbox"
+            name="track-net-names"
+            checked="${this.viewer.show_track_net_names}" />` as HTMLInputElement;
+
+        this.#check_track_net_names.addEventListener("change", () => {
+            this.viewer.show_track_net_names =
+                this.#check_track_net_names.checked;
+        });
+
         return html`
             <kc-ui-panel>
                 <kc-ui-panel-body padded>
@@ -135,6 +176,22 @@ export class KCBoardObjectsPanelElement extends KCUIElement {
                         <kc-ui-h-control-list>
                             <label>Highlight track:</label>
                             ${this.#check_highlight_track}
+                        </kc-ui-h-control-list>
+                        <kc-ui-h-control-list>
+                            <label>Show pad clearance:</label>
+                            ${this.#check_pad_clearance}
+                        </kc-ui-h-control-list>
+                        <kc-ui-h-control-list>
+                            <label>Show pad numbers:</label>
+                            ${this.#check_pad_numbers}
+                        </kc-ui-h-control-list>
+                        <kc-ui-h-control-list>
+                            <label>Show net names:</label>
+                            ${this.#check_pad_net_names}
+                        </kc-ui-h-control-list>
+                        <kc-ui-h-control-list>
+                            <label>Show track net names:</label>
+                            ${this.#check_track_net_names}
                         </kc-ui-h-control-list>
                         <ecad-visibility-ctrl-list></ecad-visibility-ctrl-list>
                     </kc-ui-control-list>
