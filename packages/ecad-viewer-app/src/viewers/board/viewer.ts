@@ -42,6 +42,71 @@ export class BoardViewer extends DocumentViewer<
     #visibility_before_net_highlight: Map<string, VisibilityType> | undefined;
     #zones_visibility = new Map<string, VisibilityType>();
     #layer_visibility_ctrl: KCBoardLayersPanelElement;
+    #project_settings?: unknown;
+    #show_pad_clearance = true;
+    #show_pad_numbers = true;
+    #show_pad_net_names = true;
+    #show_track_net_names = true;
+
+    set project_settings(settings: unknown) {
+        this.#project_settings = settings;
+    }
+
+    get project_settings() {
+        return this.#project_settings;
+    }
+
+    get show_pad_clearance() {
+        return this.#show_pad_clearance;
+    }
+
+    set show_pad_clearance(value: boolean) {
+        this.#show_pad_clearance = value;
+        const layers = this.layers as LayerSet | undefined;
+        if (layers) {
+            layers.show_pad_clearance = value;
+        }
+        this.draw();
+    }
+
+    get show_pad_numbers() {
+        return this.#show_pad_numbers;
+    }
+
+    set show_pad_numbers(value: boolean) {
+        this.#show_pad_numbers = value;
+        const layers = this.layers as LayerSet | undefined;
+        if (layers) {
+            layers.show_pad_numbers = value;
+        }
+        this.draw();
+    }
+
+    get show_pad_net_names() {
+        return this.#show_pad_net_names;
+    }
+
+    set show_pad_net_names(value: boolean) {
+        this.#show_pad_net_names = value;
+        const layers = this.layers as LayerSet | undefined;
+        if (layers) {
+            layers.show_pad_net_names = value;
+        }
+        this.draw();
+    }
+
+    get show_track_net_names() {
+        return this.#show_track_net_names;
+    }
+
+    set show_track_net_names(value: boolean) {
+        this.#show_track_net_names = value;
+        const layers = this.layers as LayerSet | undefined;
+        if (layers) {
+            layers.show_track_net_names = value;
+        }
+        this.draw();
+    }
 
     set layer_visibility_ctrl(ctr: KCBoardLayersPanelElement) {
         this.#layer_visibility_ctrl = ctr;
@@ -303,6 +368,14 @@ export class BoardViewer extends DocumentViewer<
         await super.load(src);
     }
 
+    protected override on_draw() {
+        const layers = this.layers as LayerSet | undefined;
+        if (layers && this.viewport) {
+            layers.camera_zoom = this.viewport.camera.zoom;
+        }
+        super.on_draw();
+    }
+
     protected override create_renderer(canvas: HTMLCanvasElement): Renderer {
         const renderer = new WebGL2Renderer(canvas);
         renderer.background_color = Color.gray;
@@ -310,11 +383,21 @@ export class BoardViewer extends DocumentViewer<
     }
 
     protected override create_painter() {
-        return new BoardPainter(this.renderer, this.layers, this.theme);
+        return new BoardPainter(
+            this.renderer,
+            this.layers,
+            this.theme,
+            this.#project_settings,
+        );
     }
 
     protected override create_layer_set() {
         const layers = new LayerSet(this.board, this.theme);
+        layers.show_pad_clearance = this.#show_pad_clearance;
+        layers.show_pad_numbers = this.#show_pad_numbers;
+        layers.show_pad_net_names = this.#show_pad_net_names;
+        layers.show_track_net_names = this.#show_track_net_names;
+        layers.camera_zoom = this.viewport?.camera.zoom ?? 0;
 
         for (const zone of layers.zone_layers())
             zone.opacity = ZONE_DEFAULT_OPACITY;

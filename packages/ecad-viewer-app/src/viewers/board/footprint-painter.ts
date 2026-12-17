@@ -14,7 +14,11 @@ import { Angle, Matrix3, Vec2 } from "../../base/math";
 import { Polyline } from "../../graphics";
 import * as board_items from "../../kicad/board";
 import { ViewLayerNames } from "../base/view-layers";
-import { ViewLayer } from "./layers";
+import { LayerNames, ViewLayer } from "./layers";
+import {
+    footprint_has_locked_shadow,
+    paint_locked_footprint_shadow,
+} from "./locked-shadow";
 import { BoardItemPainter } from "./painter-base";
 
 export class FootprintPainter extends BoardItemPainter {
@@ -28,10 +32,18 @@ export class FootprintPainter extends BoardItemPainter {
                 layers.add(layer);
             }
         }
+        if (footprint_has_locked_shadow(fp)) {
+            layers.add(LayerNames.locked_item_shadow);
+        }
         return Array.from(layers.values()) as string[];
     }
 
     paint(layer: ViewLayer, fp: board_items.Footprint) {
+        if (layer.name === LayerNames.locked_item_shadow) {
+            paint_locked_footprint_shadow(this.gfx, fp, layer.color);
+            return;
+        }
+
         if (layer.name === ViewLayerNames.selection_mask) {
             const bbox = fp.bbox;
             let step = 0.5;

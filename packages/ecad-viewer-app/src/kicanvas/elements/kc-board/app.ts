@@ -50,6 +50,13 @@ export class KCBoardAppElement extends KCViewerAppElement<KCBoardViewerElement> 
         (this.viewer as BoardViewer).layer_visibility_ctrl = this.#layer;
     }
 
+    override async load(src: KicadAssert, sheet_path?: string) {
+        await this.viewerReady;
+        (this.viewer as BoardViewer).project_settings =
+            this.project?.settings;
+        await super.load(src, sheet_path);
+    }
+
     protected override make_fitter_menu(): HTMLElement {
         this.#layer = new KCBoardLayersPanelElement();
         const obj = new KCBoardObjectsPanelElement();

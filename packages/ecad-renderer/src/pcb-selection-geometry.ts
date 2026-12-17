@@ -3,6 +3,8 @@ import type { Camera2 } from "../../ecad-viewer-app/src/base/math";
 import { Arc, ArcSegment, Circle, Line, Poly, Via, should_fill } from "../../ecad-viewer-app/src/kicad/board";
 import type { Footprint, LineSegment, Pad } from "../../ecad-viewer-app/src/kicad/board";
 import { LayerNames } from "../../ecad-viewer-app/src/viewers/board/layers";
+import { is_pad_clearance_layer } from "../../ecad-viewer-app/src/viewers/board/pad-clearance";
+import { is_pad_label_layer } from "../../ecad-viewer-app/src/viewers/board/pad-labels";
 import type { BoardPainter } from "../../ecad-viewer-app/src/viewers/board/painter";
 
 type ShapeBounds = { points: readonly Vec2[]; radius: number };
@@ -60,7 +62,10 @@ function padGeometry(pad: Pad, footprintMatrix: Matrix3, painter: BoardPainter):
     const matrix = footprintMatrix.multiply(localMatrix);
     const layers = painter.layers_for(pad);
     const isHole = (name: string) => name === LayerNames.pad_holes || name === LayerNames.non_plated_holes;
-    const bodyLayers = pad.drill ? layers.filter((layer) => !isHole(layer)) : layers;
+    // Auxiliary overlays (clearance outlines, labels) are visual aids, not
+    // part of the pad copper geometry used for selection hit-testing.
+    const isAuxiliary = (name: string) => is_pad_clearance_layer(name) || is_pad_label_layer(name);
+    const bodyLayers = layers.filter((layer) => !(pad.drill && isHole(layer)) && !isAuxiliary(layer));
     const origin = new Vec2(0, 0);
     const offset = pad.drill?.offset ?? origin;
     const bodyMatrix = matrix.translate(offset.x, offset.y);

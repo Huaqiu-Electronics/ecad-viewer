@@ -25,6 +25,11 @@ export abstract class BoardItemPainter extends ItemPainter {
         return (this.view_painter as any).filter_net;
     }
 
+    /** Alias for BoardPainter.board. */
+    get board(): import("../../kicad/board").KicadPCB | undefined {
+        return (this.view_painter as any).board;
+    }
+
     static is_interactive_layer(layer_name: string): boolean {
         return BoardItemPainter.interactive_layers.has(layer_name);
     }
