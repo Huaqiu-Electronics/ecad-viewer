@@ -9,10 +9,11 @@ await build({
     format: "esm",
     platform: "browser",
     target: "es2022",
+    jsx: "automatic",
     sourcemap: true,
     loader: { ".glsl": "text", ".css": "text", ".svg": "text", ".kicad_wks": "text", ".js": "ts" },
     // The renderer uses the parser's POD interfaces at its public boundary.
-    external: ["@huaqiu/kicad-sexpr-parser"],
+    external: ["react", "react/*", "@huaqiu/ecad-renderer", "@huaqiu/kicad-sexpr-parser"],
     alias: { "kicad-parser": "@huaqiu/kicad-sexpr-parser" }
 });
 for (const name of ["index", "symbol", "footprint", "schematic", "pcb", "project", "worker"]) {
