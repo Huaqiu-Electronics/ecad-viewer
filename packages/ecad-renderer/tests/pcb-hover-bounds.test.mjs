@@ -10,6 +10,7 @@ const { outputFiles } = await build({
             export { BoardParser } from "@huaqiu/kicad-sexpr-parser";
             export { KicadPCB } from "../ecad-viewer-app/src/kicad/board";
             export { BoardBBoxVisitor } from "../ecad-viewer-app/src/kicad/board_bbox_visitor";
+            export { installPcbPickingFixes } from "./src/viewer/pcb-picking-fix";
             export { Angle, BBox, Matrix3, Vec2 } from "../ecad-viewer-app/src/base/math";
         `,
         resolveDir: packageDir,
@@ -22,7 +23,7 @@ const { outputFiles } = await build({
     write: false,
 });
 globalThis.window ??= { location: { search: "" }, addEventListener() {} };
-const { BoardParser, KicadPCB, BoardBBoxVisitor, Angle, BBox, Matrix3, Vec2 } = await import(
+const { BoardParser, KicadPCB, BoardBBoxVisitor, Angle, BBox, Matrix3, Vec2, installPcbPickingFixes } = await import(
     "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -125,4 +126,22 @@ test("the PCB hover box for a footprint matches its bounding box", () => {
         assert.ok(item.bbox.w < 6 && item.bbox.h < 6, `${reference} hover box is too large: ${box(item.bbox)}`);
         assert.ok(!item.bbox.contains_point(new Vec2(0, 0)), `${reference} hover box must not reach the board origin`);
     }
+});
+
+
+test("viewer picking compatibility preserves core footprint bounds and indexes pads", async () => {
+    const { board } = mount();
+    const footprints = Array.from(board.footprints);
+    const prototype = Object.getPrototypeOf(footprints[0]);
+    const getter = Object.getOwnPropertyDescriptor(prototype, "bbox").get;
+    await installPcbPickingFixes({ document: board, load() {} });
+    assert.equal(Object.getOwnPropertyDescriptor(prototype, "bbox").get, getter,
+        "viewer compatibility must not replace the corrected core bbox getter");
+    for (const footprint of footprints) {
+        assertClose(footprint.bbox, expectedBounds(footprint), `${footprint.reference} viewer bbox`);
+    }
+    const visitor = new BoardBBoxVisitor();
+    visitor.visit(board);
+    const pads = visitor.interactive_items.filter(item => item.item?.typeId === "Pad");
+    assert.equal(pads.length, footprints.reduce((count, fp) => count + fp.pads.length, 0));
 });
