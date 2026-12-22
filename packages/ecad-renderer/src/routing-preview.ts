@@ -222,6 +222,7 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
     }
 
     #selectionLifetime?: AbortController;
+    #disposed = false;
 
     enableSelection(
         board: KicadPCB,
@@ -262,6 +263,9 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
     }
 
     protected override on_draw() {
+        if (this.#disposed) {
+            return;
+        }
         super.on_draw();
         this.#selection?.draw();
 
@@ -374,6 +378,7 @@ export class RoutingBoardViewer extends BoardViewer implements PcbRoutingPreview
     }
 
     override dispose() {
+        this.#disposed = true;
         this.#selectionLifetime?.abort();
         this.#selectionLifetime = undefined;
         this.#selection?.dispose();

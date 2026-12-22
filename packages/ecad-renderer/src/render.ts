@@ -119,17 +119,18 @@ export async function renderSchematicDocument(
 ): Promise<SchematicRenderResult<SchematicViewer>> {
     const canvas = target(options);
     const schematicDocument = new KicadSch("schematic.kicad_sch", schematic);
+    const discoverHost = discoverSelection && (!options.selection || options.selection.delegateToHost === true);
     const sheetPath = options.sheetPath ?? (
-        discoverSelection && !options.selection && schematicDocument.uuid
+        discoverHost && schematicDocument.uuid
             ? "/" + schematicDocument.uuid
             : undefined
     );
-    const selectionRegistration = discoverSelection && !options.selection && options.interactive !== false
+    const selectionRegistration = discoverHost && options.interactive !== false
         ? requestSelection<SchematicPreviewSymbolItem>(canvas, {
             kind: "schematic",
             ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
             ...(sheetPath === undefined ? {} : { sheetPath }),
-        })
+        }, options)
         : undefined;
     const probe = options.interactive === false ? undefined : options.crossProbe?.begin({
         kind: "schematic",
@@ -149,9 +150,9 @@ export async function renderSchematicDocument(
         if (!selectable) {
             return { ...result, selection: undefined };
         }
-        if (options.selection || (probe && !selectionRegistration)) {
+        if (!selectionRegistration && (options.selection || probe)) {
             const selection = selectable.enableSelection(schematicDocument, schematic, options.selection);
-            probe?.attach(selection);
+            probe?.attach(selection, canvas);
             return { ...result, selection };
         }
         if (!selectionRegistration) {
@@ -163,9 +164,11 @@ export async function renderSchematicDocument(
             onDragStart: handlers.onDragStart,
             onCommit(operation) {
                 handlers.onCommit(toSchematicPreviewOperation(operation, schematicDocument, schematicViewer.sheet_path));
+                options.selection?.onCommit(operation);
             },
         }, lifetime);
-        probe?.attach(selection);
+        probe?.attach(selection, canvas);
+        selection.onRestoreFocus = () => options.onCrossProbeFocus?.(schematicViewer.sheet_path ?? sheetPath ?? "/" + schematicDocument.uuid);
         handlers.onMount(schematicPreviewController(selection, schematicDocument, () => schematicViewer.sheet_path));
         return { ...result, selection };
     } catch (error) {
@@ -188,6 +191,7 @@ type SelectionRegistration<Item extends EntityRef> = {
 function requestSelection<Item extends EntityRef>(
     canvas: HTMLCanvasElement,
     source: ViewerSelectionSource,
+    hierarchy?: Pick<SchematicRenderOptions, "rootFilePath" | "revealSheet">,
 ): SelectionRegistration<Item> | undefined {
     const ownerDocument = canvas.ownerDocument;
     const ownerWindow = ownerDocument.defaultView;
@@ -200,6 +204,8 @@ function requestSelection<Item extends EntityRef>(
     let acceptingConnections = true;
     const detail: ViewerSelectionRequest<Item> = {
         instanceId: {},
+        ...(hierarchy?.rootFilePath ? { rootFilePath: hierarchy.rootFilePath } : {}),
+        ...(hierarchy?.revealSheet ? { revealSheet: hierarchy.revealSheet } : {}),
         canvas,
         source,
         signal: lifetime.signal,
@@ -232,7 +238,11 @@ export async function renderBoard(
             ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
         });
     }
-    const probe = options.interactive === false ? undefined : options.crossProbe?.begin({ kind: "pcb", board: pcb });
+    const probe = options.interactive === false ? undefined : options.crossProbe?.begin({
+        kind: "pcb",
+        board: pcb,
+        onFocus: options.onCrossProbeFocus,
+    });
     const selectionHandlers = options.selection ?? selectionRegistration?.handlers;
 
     let viewer: RoutingBoardViewer | undefined;
@@ -264,7 +274,8 @@ export async function renderBoard(
             selectionHandlers,
             selectionRegistration?.lifetime,
         );
-        probe?.attach(selection);
+        probe?.attach(selection, canvas);
+        selection.onRestoreFocus = () => options.onCrossProbeFocus?.();
         selectionRegistration?.handlers.onMount(selection);
         return { ...result, selection };
     } catch (error) {

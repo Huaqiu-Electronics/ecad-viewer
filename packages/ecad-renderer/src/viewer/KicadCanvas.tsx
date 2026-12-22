@@ -57,6 +57,7 @@ export interface KicadCanvasProps {
     data: schematicProto.I_KicadSch | boardProto.I_KicadPCB;
     crossProbe?: CrossProbeMediator | undefined;
     filePath?: string;
+    rootFilePath?: string;
     /** 层次原理图当前页的 sheet_path（仅 schematic 有效） */
     sheetPath?: string;
     /** 选中变化；空白点击会收到 null */
@@ -64,7 +65,9 @@ export interface KicadCanvasProps {
     /** 各原理图页面命中的封装数。 */
     onProbeSheets?: (counts: ReadonlyMap<string, number>) => void;
     /** 进入子图或定位到联动目标页。 */
-    onSheetChange?: (sheetfile: string, sheetPath: string) => void;
+    onSheetChange?:
+        | ((sheetfile: string, sheetPath: string) => void)
+        | ((sheetfile: string, sheetPath: string) => boolean);
     /** viewer 就绪 / 卸载（传 null），供面板直接操作 viewer */
     onReady?: (viewer: unknown | null) => void;
     /** PCB 重叠命中多个图元时的候选列表，坐标是视口坐标 */
@@ -78,6 +81,7 @@ export function KicadCanvas({
     kind,
     data,
     filePath,
+    rootFilePath,
     crossProbe,
     sheetPath,
     onSelect,
@@ -150,8 +154,11 @@ export function KicadCanvas({
         setError(null);
         renderedRef.current = false;
         retainedViewerRef.current = false;
-        /** 用户自己平移/缩放过之后，就不再自动 fit，免得把视图抢回去 */
-        let userMoved = false;
+        // A cross-probe can take over the camera before the initial render resolves.
+        let allowAutoFit = true;
+        const stopAutoFit = () => {
+            allowAutoFit = false;
+        };
 
         /**
          * 渲染器只在命中图元时派发 kicanvas:select，空白处点击什么都不发。
@@ -194,6 +201,8 @@ export function KicadCanvas({
                         ? {}
                         : {
                               selection: {
+                                  // 属性面板只读取原始命中，选区由宿主管理。没有宿主时仍在本地选择。
+                                  delegateToHost: true,
                                   onCommit(operation) {
                                       const first = operation.items[0] as
                                           | CommittedSelection
@@ -236,6 +245,15 @@ export function KicadCanvas({
                                   canvas,
                                   interactive: true,
                                   ...selectionOption,
+                                  ...(rootFilePath ? { rootFilePath } : {}),
+                                  revealSheet(path: string) {
+                                      const changeSheet = handlers.current.onSheetChange;
+                                      if (signal.aborted || !changeSheet) {
+                                          return false;
+                                      }
+                                      // 旧回调不返回结果。按实例路径恢复时，只有明确返回 false 才表示拒绝切页。
+                                      return changeSheet("", path) !== false;
+                                  },
                                   ...(crossProbe
                                       ? {
                                             crossProbe,
@@ -262,8 +280,7 @@ export function KicadCanvas({
                                                     );
                                                     return;
                                                 }
-                                                // Late layout fits must not undo the renderer's component focus.
-                                                userMoved = true;
+                                                stopAutoFit();
                                             },
                                         }
                                       : {}),
@@ -279,7 +296,9 @@ export function KicadCanvas({
                               canvas,
                               container,
                               interactive: true,
-                              ...(crossProbe ? { crossProbe } : {}),
+                              ...(crossProbe
+                                  ? { crossProbe, onCrossProbeFocus: stopAutoFit }
+                                  : {}),
                               ...(filePath === undefined ? {} : { filePath }),
                           });
 
@@ -443,11 +462,7 @@ export function KicadCanvas({
                         y: event.clientY,
                         button: event.button,
                     };
-                    // 只要按过画布（平移/框选/点选），就不再自动 fit
-                    userMoved = true;
-                };
-                const onWheel = () => {
-                    userMoved = true;
+                    stopAutoFit();
                 };
                 const onGestureClick = (event: MouseEvent) => {
                     const start = downAt;
@@ -465,7 +480,7 @@ export function KicadCanvas({
                 canvas.addEventListener("pointerdown", onPointerDown);
                 canvas.addEventListener("pointerdown", onGestureDown, true);
                 canvas.addEventListener("click", onGestureClick);
-                canvas.addEventListener("wheel", onWheel, { passive: true });
+                canvas.addEventListener("wheel", stopAutoFit, { passive: true });
                 cleanup.push(() => {
                     canvas.removeEventListener("pointerdown", onPointerDown);
                     canvas.removeEventListener(
@@ -474,7 +489,7 @@ export function KicadCanvas({
                         true,
                     );
                     canvas.removeEventListener("click", onGestureClick);
-                    canvas.removeEventListener("wheel", onWheel);
+                    canvas.removeEventListener("wheel", stopAutoFit);
                 });
 
                 /**
@@ -486,10 +501,12 @@ export function KicadCanvas({
                  * 结果就是图缩在左上角、下面留一大块黑。
                  *
                  * 所以这里不赌「等两帧就好」：先按几个时间点补 fit（布局可能分几批稳定），
-                 * 之后只要盒子尺寸还在变、用户又没自己平移缩放过，就继续跟着 fit。
+                 * 用户操作或联动定位接管视角后，尺寸变化只重绘，不再适配整图。
                  */
                 const fit = () => {
-                    if (signal.aborted || userMoved) return;
+                    if (signal.aborted || !allowAutoFit) {
+                        return;
+                    }
                     try {
                         live.zoom_fit_top_item?.();
                     } catch {
@@ -546,7 +563,7 @@ export function KicadCanvas({
             dispose?.();
             handlers.current.onReady?.(null);
         };
-    }, [epoch, kind, data, filePath, sheetPath, crossProbe]);
+    }, [epoch, kind, data, filePath, rootFilePath, sheetPath, crossProbe]);
 
     return (
         <div className="ecad-canvas-stage" ref={containerRef}>

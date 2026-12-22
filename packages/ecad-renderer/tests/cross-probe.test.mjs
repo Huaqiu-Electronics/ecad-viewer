@@ -20,10 +20,15 @@ function control() {
     return {
         ids: [],
         highlighted: [],
+        focused: [],
+        focusHighlight() {
+            this.focused.push([...this.highlighted]);
+            return true;
+        },
         cancelled: false,
         select(...ids) {
             this.ids = ids;
-            this.onSelectionApplied?.();
+            this.onSelectionApplied?.(true);
         },
         selectedComponentIds() { return this.ids; },
         clearLocalSelection() { this.ids = []; },
@@ -112,7 +117,10 @@ test("PCB box follows current sheet first, pointer focus wins, manual navigation
     const requests = [];
     function mount(sheetPath) {
         const view = control();
-        view.focusHighlight = () => requests.push("fit");
+        view.focusHighlight = () => {
+            requests.push("fit");
+            return true;
+        };
         mediator.begin({ kind: "schematic", sheetPath, onFocus: path => requests.push(path) }).attach(view);
         return view;
     }
@@ -121,14 +129,14 @@ test("PCB box follows current sheet first, pointer focus wins, manual navigation
     assert.deepEqual(requests.splice(0), ["/root/a"]);
     const a = mount("/root/a");
     assert.deepEqual(a.highlighted, ["s"]);
-    assert.deepEqual(requests.splice(0), ["/root/a", "fit"]);
+    assert.deepEqual(requests.splice(0), ["fit", "/root/a"]);
     pcb.select("f0", "f1");
-    assert.deepEqual(requests.splice(0), ["/root/a", "fit"]);
+    assert.deepEqual(requests.splice(0), ["fit", "/root/a"]);
     pcb.focusFootprintId = "f2";
     pcb.select("f0", "f1", "f2");
     assert.deepEqual(requests.splice(0), ["/root/b"]);
     mount("/root/b");
-    assert.deepEqual(requests.splice(0), ["/root/b", "fit"]);
+    assert.deepEqual(requests.splice(0), ["fit", "/root/b"]);
     pcb.focusFootprintId = undefined;
     pcb.select("f2");
     requests.length = 0;
@@ -174,4 +182,111 @@ test("repeat a mixed box after switching instances: keep KiCad's current sheet a
     assert.deepEqual(pcb.ids, refs);
     probe.clear();
     assert.deepEqual(counts, []);
+});
+
+test("a later click supersedes an unfinished sheet jump and only the requested instance focuses", () => {
+    const sheets = ["a", "b", "c"].map((name, index) => ({
+        sheetPath: "/root/" + name,
+        document: { symbols: [{ uuid: "s", properties: [{ name: "Reference", text: "R" + index }] }] },
+    }));
+    const footprints = sheets.map(({ sheetPath }, index) => ({
+        uuid: "fp" + index, path: sheetPath + "/s", properties: { Reference: "R" + index },
+    }));
+    const mediator = createCrossProbeMediator({ rootUuid: "root", complete: true, sheets });
+    const pcb = control();
+    mediator.begin({ kind: "pcb", board: { footprints } }).attach(pcb);
+    const requests = [];
+    const onFocus = path => requests.push(path);
+    mediator.begin({ ...schematic, sheetPath: "/root/a", onFocus }).attach(control());
+    pcb.focusFootprintId = "fp1";
+    pcb.select("fp1");
+    pcb.focusFootprintId = "fp2";
+    pcb.select("fp1", "fp2");
+    assert.deepEqual(requests, ["/root/b", "/root/c"]);
+    const obsolete = control();
+    mediator.begin({ ...schematic, sheetPath: "/root/b", onFocus }).attach(obsolete);
+    assert.deepEqual(obsolete.focused, []);
+    const destination = control();
+    const focused = [];
+    destination.focusHighlight = id => {
+        focused.push(id);
+        return true;
+    };
+    mediator.begin({ ...schematic, sheetPath: "/root/c", onFocus }).attach(destination);
+    assert.deepEqual(focused, ["s"]);
+    assert.deepEqual(destination.highlighted, ["s"]);
+});
+
+test("only committed gestures position the opposite canvas, including repeated clicks", () => {
+    const { mediator, sch, pcb } = pair();
+    sch.select("sym", "missing");
+    sch.onSelectionApplied(false);
+    assert.deepEqual(pcb.focused, [["fp"]]);
+    sch.select("sym");
+    assert.deepEqual(pcb.focused, [["fp"], ["fp"]]);
+    assert.deepEqual(sch.focused, []);
+    const replacement = control();
+    mediator.begin(board).attach(replacement);
+    assert.deepEqual(replacement.highlighted, ["fp"]);
+    assert.deepEqual(replacement.focused, []);
+    replacement.select("fp");
+    replacement.select("unknown");
+    replacement.select();
+    assert.deepEqual(sch.focused, [["sym"]]);
+    assert.deepEqual(sch.highlighted, []);
+});
+
+test("late PCB mount positions only the latest selection and respects tab clear", () => {
+    const { mediator, sch } = pair();
+    const pending = mediator.begin(board);
+    sch.select("unknown");
+    sch.select("sym");
+    const pcb = control();
+    let notifications = 0;
+    const active = mediator.begin({ ...board, onFocus() { notifications++; } });
+    pending.attach(control());
+    active.attach(pcb);
+    assert.deepEqual(pcb.focused, [["fp"]]);
+    assert.equal(notifications, 1);
+    const next = mediator.begin(board);
+    sch.select("sym");
+    mediator.clear();
+    const late = control();
+    next.attach(late);
+    assert.deepEqual(late.focused, []);
+    assert.deepEqual(late.highlighted, []);
+});
+
+test("layout retries are cancelled on clear and a stale resize cannot move a new canvas", t => {
+    const observers = [];
+    const original = globalThis.ResizeObserver;
+    t.after(() => {
+        globalThis.ResizeObserver = original;
+    });
+    globalThis.ResizeObserver = class {
+        constructor(callback) {
+            this.retry = callback;
+            observers.push(this);
+        }
+        observe() {}
+        disconnect() {
+            this.disconnected = true;
+        }
+    };
+    const { mediator, sch } = pair();
+    const pcb = control();
+    const focus = pcb.focusHighlight.bind(pcb);
+    pcb.focusHighlight = () => "waiting";
+    mediator.begin(board).attach(pcb, {});
+    sch.select("sym");
+    mediator.clear();
+    assert.equal(observers[0].disconnected, true);
+    sch.select("sym");
+    pcb.focusHighlight = focus;
+    observers[0].retry();
+    assert.deepEqual(pcb.focused, []);
+    observers[1].retry();
+    observers[1].retry();
+    assert.deepEqual(pcb.focused, [["fp"]]);
+    assert.equal(observers[1].disconnected, true);
 });

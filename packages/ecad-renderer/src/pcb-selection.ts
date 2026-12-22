@@ -7,7 +7,15 @@ import { KiCanvasSelectEvent } from "../../ecad-viewer-app/src/viewers/base/even
 import type { BoardPainter } from "../../ecad-viewer-app/src/viewers/board/painter";
 import type { BoardViewer } from "../../ecad-viewer-app/src/viewers/board/viewer";
 import { createSelectionCrossingTest } from "./pcb-selection-crossing";
-import { footprintBounds, matchesSelection, pcbObjectGeometry, selectionGeometry, visibleBounds } from "./pcb-selection-geometry";
+import { focusHighlightedBounds } from "./cross-probe/focus";
+import {
+    footprintBounds,
+    footprintWorldBounds,
+    matchesSelection,
+    pcbObjectGeometry,
+    selectionGeometry,
+    visibleBounds,
+} from "./pcb-selection-geometry";
 import type { SelectionGeometry } from "./pcb-selection-geometry";
 import { formatFootprintLayer, footprintLayersAt } from "./pcb-selection-layer-hits";
 import type { EntityRef, Pcb, PcbFootprintItem, PcbRenderOptions, PcbSelectionItem, PcbSelectionKind, RendererSelection, RendererSelectionOperation } from "./types";
@@ -52,7 +60,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     #selected = new Set<string>();
     #highlighted = new Set<string>();
     focusFootprintId?: string;
-    onSelectionApplied?: () => void;
+    #committing = false;
+    #restorePending = false;
+    onSelectionApplied?: (shouldFocus: boolean) => void;
     onSelectionDisposed?: () => void;
     #gesture?: Gesture;
     #menu?: HTMLElement;
@@ -171,13 +181,33 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         this.#entries.set(selectionKey(entry.item), entry);
     }
 
-    applySelection(items: readonly SelectionRef[]): void {
+    onRestoreFocus?: () => void;
+
+    restoreSelection(items: readonly SelectionRef[]): void {
         this.#selected = new Set(items.map(selectionKey));
         this.#schedule();
-        this.onSelectionApplied?.();
+        this.#restorePending = true;
+        this.#tryRestoreSelection();
+        this.onSelectionApplied?.(true);
+    }
+
+    #tryRestoreSelection(): void {
+        const result = this.#focus(this.#selected);
+        this.#restorePending = result === "waiting";
+        if (result === true) {
+            this.onRestoreFocus?.();
+        }
+    }
+
+    applySelection(items: readonly SelectionRef[]): void {
+        this.#restorePending = false;
+        this.#selected = new Set(items.map(selectionKey));
+        this.#schedule();
+        this.onSelectionApplied?.(this.#committing);
     }
 
     clearLocalSelection(): void {
+        this.#restorePending = false;
         this.#selected.clear();
         this.#schedule();
     }
@@ -196,6 +226,35 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     setHighlight(ids: readonly string[]): void {
         this.#highlighted = new Set(ids.map((id) => selectionKey({ kind: "pcb-footprint", id })));
         this.#schedule();
+    }
+
+    focusHighlight(): boolean | "waiting" {
+        return this.#focus(this.#highlighted);
+    }
+
+    #focus(keys: ReadonlySet<string>): boolean | "waiting" {
+        const boxes: BBox[] = [];
+        const textLayers = [...this.viewer.layers.fp_txt_layers()].filter(
+            (layer) => layer.visible && (layer.opacity ?? 1) > 0,
+        );
+        for (const key of keys) {
+            const entry = this.#entries.get(key);
+            if (!entry || !(entry.node instanceof Footprint)) {
+                continue;
+            }
+            const bounds = footprintWorldBounds(entry.geometry, entry.node.at.position);
+            if (bounds) {
+                boxes.push(bounds);
+            }
+            // The painter also measures reference and value fields omitted by hit testing.
+            for (const layer of textLayers) {
+                const painted = layer.bboxes.get(entry.node);
+                if (painted?.valid) {
+                    boxes.push(painted);
+                }
+            }
+        }
+        return focusHighlightedBounds(this.viewer, "pcb", boxes);
     }
 
     readItem(ref: SelectionRef): PcbSelectionItem | undefined {
@@ -251,6 +310,9 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
     }
 
     draw(): void {
+        if (this.#restorePending) {
+            this.#tryRestoreSelection();
+        }
         const overlay = this.#overlay;
         const canvas = this.viewer.canvas;
         const ctx = overlay.getContext("2d");
@@ -544,8 +606,16 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         }
         if (this.applyLocally) {
             this.#applyLocally(operation);
+            this.options?.onCommit(operation);
+            return;
         }
-        this.options?.onCommit(operation);
+        // DSH applies the accepted selection synchronously inside onCommit.
+        this.#committing = true;
+        try {
+            this.options?.onCommit(operation);
+        } finally {
+            this.#committing = false;
+        }
     }
 
     /**
@@ -570,7 +640,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             }
         }
         this.#schedule();
-        this.onSelectionApplied?.();
+        this.onSelectionApplied?.(true);
     }
 
     #commitClick(

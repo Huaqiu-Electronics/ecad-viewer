@@ -36,7 +36,82 @@ const source = `(kicad_pcb (version 20240108) (generator pcbnew)
         (pad "2" smd rect (at 6 0 90) (size 2 2) (layers "F.Cu"))
         (pad "3" smd circle (at 0 0) (size 2 2) (layers "B.Cu"))))`;
 
-function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(40, 40), 4), localOnly = false) {
+test("restore waits for layout once and ignores a superseded request", () => {
+    const camera = new Camera2(new Vec2(400, 400), new Vec2(-50, -50), 4);
+    const { selection, operations } = mountHarness(source, camera);
+    const items = [{ kind: "pcb-footprint", id: "fp-1" }];
+    let focused = 0;
+    selection.onRestoreFocus = () => { focused++; };
+    try {
+        camera.viewport_size.set(0, 0);
+        selection.restoreSelection(items);
+        selection.draw();
+        assert.equal(focused, 0);
+        camera.viewport_size.set(400, 400);
+        selection.draw();
+        assert.equal(focused, 1);
+        assert.ok(camera.bbox.contains_point(new Vec2(40, 40)));
+
+        camera.center.set(-50, -50);
+        selection.draw();
+        assert.equal(focused, 1);
+        camera.viewport_size.set(0, 0);
+        selection.restoreSelection(items);
+        selection.applySelection([]);
+        camera.viewport_size.set(400, 400);
+        selection.draw();
+        assert.deepEqual(camera.center, new Vec2(-50, -50));
+        assert.equal(focused, 1);
+        assert.deepEqual(operations, []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("cross-probing fits a rotated footprint in world coordinates without selecting it", () => {
+    const camera = new Camera2(new Vec2(400, 400), new Vec2(-50, -50), 4);
+    const { selection, operations } = mountHarness(source, camera);
+    try {
+        selection.setHighlight(["fp-1"]);
+        assert.equal(selection.focusHighlight(), true);
+        assert.deepEqual(camera.center, new Vec2(40, 40));
+        assert.ok(camera.bbox.y <= 33 && camera.bbox.y2 >= 47);
+        const zoom = camera.zoom;
+        assert.ok(zoom > 4);
+        assert.equal(selection.focusHighlight(), true);
+        assert.ok(Math.abs(camera.zoom - zoom) < 1e-5);
+        assert.deepEqual(operations, []);
+        assert.deepEqual(selection.selectedComponentIds(), []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("hosted pcb gestures request focus once, later host updates only change highlights", () => {
+    const { selection, click, drag } = mountHarness(undefined, undefined, "hosted");
+    const changes = [];
+    selection.onSelectionApplied = shouldFocus => changes.push([shouldFocus, selection.selectedComponentIds()]);
+    try {
+        const operation = click([40, 34]);
+        selection.applySelection(operation.items);
+        drag([38, 32], [42, 48]);
+        selection.applySelection([]);
+        assert.deepEqual(changes, [
+            [true, ["fp-1"]],
+            [false, ["fp-1"]],
+            [true, ["fp-1"]],
+            [false, []],
+        ]);
+    } finally {
+        selection.dispose();
+    }
+});
+
+function mountHarness(
+    boardSource = source,
+    camera = new Camera2(new Vec2(400, 400), new Vec2(40, 40), 4),
+    mode = "listener",
+) {
     const original = new BoardParser().parse(boardSource);
     const board = new KicadPCB("fixture.kicad_pcb", new BoardParser().parse(boardSource));
     const theme = themes.default.board;
@@ -74,9 +149,14 @@ function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 4
     const operations = [];
     const viewer = Object.assign(new EventTarget(), { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} });
     const painter = new BoardPainter(new NullRenderer(), layers, theme);
-    const selection = new PcbSelection(viewer, board, original, painter, localOnly ? undefined : {
-        onCommit: (operation) => operations.push(operation),
-    }, true);
+    const selection = new PcbSelection(viewer, board, original, painter, mode === "local" ? undefined : {
+        onCommit(operation) {
+            operations.push(operation);
+            if (mode === "hosted") {
+                selection.applySelection(operation.items);
+            }
+        },
+    }, true, mode !== "hosted");
     const drag = (start, end, modifiers = {}) => {
         for (const [target, name, point] of [[canvas, "pointerdown", start], [host, "pointermove", end], [host, "pointerup", end]]) {
             const screen = camera.world_to_screen(new Vec2(...point));
@@ -107,6 +187,29 @@ function mountHarness(boardSource = source, camera = new Camera2(new Vec2(400, 4
     };
     return { board, viewer, layers, theme, drag, click, selection, pointer, escape, frame, operations };
 }
+
+test("cross-probing fits multiple footprints and includes visible painted references", () => {
+    const pair = source.replace('(at 0 0) (layer "F.SilkS")', '(at 0 40) (layer "F.SilkS")')
+        .slice(0, -1) + `
+        (footprint "Example:Second" (layer "F.Cu") (at 20 40) (uuid "fp-2")
+            (pad "1" smd circle (at 0 0) (size 2 2) (layers "F.Cu"))))`;
+    const camera = new Camera2(new Vec2(240, 500), new Vec2(-50, -50), 10);
+    const { board, layers, selection, theme } = mountHarness(pair, camera);
+    try {
+        new BoardPainter(new NullRenderer(), layers, theme).paint(board);
+        selection.setHighlight(["fp-1", "fp-2"]);
+        assert.equal(selection.focusHighlight(), true);
+        assert.ok(camera.bbox.x <= 19 && camera.bbox.x2 >= 80);
+        for (const layer of layers.fp_reference_txt_layers()) {
+            layer.visible = false;
+        }
+        camera.center.set(-50, -50);
+        assert.equal(selection.focusHighlight(), true);
+        assert.equal(camera.center.x, 30);
+    } finally {
+        selection.dispose();
+    }
+});
 
 test("right-to-left chooses a translated, rotated connector only where visible pad shapes touch the box", () => {
     const { layers, drag, selection } = mountHarness();
@@ -342,7 +445,7 @@ test("Ctrl click and box toggle footprints once without selecting passive highli
 });
 
 test("pcb applies selection for cross-probing without host callbacks", () => {
-    const { selection, click } = mountHarness(undefined, undefined, true);
+    const { selection, click } = mountHarness(undefined, undefined, "local");
     const applied = [];
     selection.onSelectionApplied = () => applied.push(selection.selectedComponentIds());
     try {

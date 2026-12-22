@@ -222,11 +222,12 @@ export function EcadViewer({
             const node = selectableNodes(hierarchy).find(
                 (page) => page.sheetPath === sheetPath,
             );
-            if (node) {
+            if (node?.document && !node.missing) {
                 onSelectNode(node);
-                return;
+                return true;
             }
             console.warn(t("ecad.theSubSheetCouldNot"), sheetfile);
+            return false;
         },
         [hierarchy, onSelectNode],
     );
@@ -439,7 +440,13 @@ export function EcadViewer({
                             ? { sheetPath: page.sheetPath }
                             : {})}
                         {...(kind === "schematic"
-                            ? { onSheetChange, onProbeSheets: setProbeSheets }
+                            ? {
+                                  onSheetChange,
+                                  onProbeSheets: setProbeSheets,
+                                  ...(filePath && isAbsolutePath(filePath)
+                                      ? { rootFilePath: filePath }
+                                      : {}),
+                              }
                             : {})}
                         onSelect={onCanvasSelect}
                         onMultiSelect={onCanvasMultiSelect}

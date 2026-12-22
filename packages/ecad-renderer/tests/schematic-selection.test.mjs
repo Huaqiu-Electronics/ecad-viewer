@@ -59,6 +59,90 @@ const source = `(kicad_sch (version 20231120) (generator eeschema) (uuid "root-u
     (property "Sheetfile" "power.kicad_sch" (at 150 111 0) (effects (font (size 1.27 1.27)) (justify left top)))))
 `;
 
+test("restore waits for layout once and ignores a superseded request", () => {
+    const camera = new Camera2(new Vec2(400, 400), new Vec2(-50, -50), 4);
+    const { selection, operations } = mountHarness(source, camera);
+    const items = [{ kind: "sch-symbol", id: "sym-1" }];
+    let focused = 0;
+    selection.onRestoreFocus = () => { focused++; };
+    try {
+        camera.viewport_size.set(0, 0);
+        selection.restoreSelection(items);
+        selection.draw();
+        assert.equal(focused, 0);
+        camera.viewport_size.set(400, 400);
+        selection.draw();
+        assert.equal(focused, 1);
+        assert.ok(camera.bbox.contains_point(new Vec2(100, 60)));
+
+        camera.center.set(-50, -50);
+        selection.draw();
+        assert.equal(focused, 1);
+        camera.viewport_size.set(0, 0);
+        selection.restoreSelection(items);
+        selection.applySelection([]);
+        camera.viewport_size.set(400, 400);
+        selection.draw();
+        assert.deepEqual(camera.center, new Vec2(-50, -50));
+        assert.equal(focused, 1);
+        assert.deepEqual(operations, []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("schematic cross-probing waits for layout and does not reset a usable view", () => {
+    const camera = new Camera2(new Vec2(400, 400), new Vec2(-50, -50), 2);
+    const { selection, operations } = mountHarness(source, camera);
+    try {
+        selection.setHighlight(["sym-1"]);
+        camera.viewport_size.set(0, 0);
+        assert.equal(selection.focusHighlight(), "waiting");
+        assert.deepEqual(camera.center, new Vec2(-50, -50));
+        camera.viewport_size.set(400, 400);
+        assert.equal(selection.focusHighlight(), true);
+        assert.ok(camera.bbox.x < 100 && camera.bbox.x2 > 100);
+        assert.ok(camera.bbox.y < 60 && camera.bbox.y2 > 60);
+        camera.zoom *= 0.8;
+        camera.center.x += 1;
+        const zoom = camera.zoom;
+        const center = camera.center.x;
+        assert.equal(selection.focusHighlight(), true);
+        assert.equal(camera.zoom, zoom);
+        assert.ok(Math.abs(camera.center.x - center) < 1e-5);
+        assert.deepEqual(operations, []);
+    } finally {
+        selection.dispose();
+    }
+});
+
+test("keep both symbols visible and prefer the explicit symbol when space allows", () => {
+    const pair = source.replace("  (wire", `
+        (symbol (lib_id "Device:R") (at 200 60 0) (unit 1) (uuid "sym-2")
+            (property "Reference" "R2" (at 202.032 60 90) (effects (font (size 1.27 1.27))))
+            (property "Value" "10k" (at 200 60 90) (effects (font (size 1.27 1.27)))))
+        (wire`);
+    for (const [width, expectedCenter] of [[400, 150], [1600, 200]]) {
+        const camera = new Camera2(new Vec2(width, 400), new Vec2(-100, -100), 15);
+        const { selection } = mountHarness(pair, camera);
+        try {
+            selection.setHighlight(["sym-1", "sym-2"]);
+            assert.equal(selection.focusHighlight("sym-2"), true);
+            assert.ok(Math.abs(camera.center.x - expectedCenter) < 5);
+            assert.ok(camera.bbox.contains_point(new Vec2(100, 60)));
+            assert.ok(camera.bbox.contains_point(new Vec2(200, 60)));
+            const zoom = camera.zoom;
+            camera.center.set(-100, -100);
+            camera.zoom = 15;
+            assert.equal(selection.focusHighlight(), true);
+            assert.ok(Math.abs(camera.center.x - 150) < 5);
+            assert.equal(camera.zoom, zoom);
+        } finally {
+            selection.dispose();
+        }
+    }
+});
+
 /** A 2D context stand-in that records every method call in order. */
 function createRecordingContext() {
     const context = { calls: [] };
@@ -78,7 +162,31 @@ function createRecordingContext() {
     });
 }
 
-function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(400, 400), new Vec2(100, 60), 4), localOnly = false) {
+test("hosted schematic gestures request focus once, later host updates only change highlights", () => {
+    const { selection, click, drag } = mountHarness(undefined, undefined, "hosted");
+    const changes = [];
+    selection.onSelectionApplied = shouldFocus => changes.push([shouldFocus, selection.selectedComponentIds()]);
+    try {
+        const operation = click([100, 60]);
+        selection.applySelection(operation.items);
+        drag([95, 52], [105, 68]);
+        selection.applySelection([]);
+        assert.deepEqual(changes, [
+            [true, ["sym-1"]],
+            [false, ["sym-1"]],
+            [true, ["sym-1"]],
+            [false, []],
+        ]);
+    } finally {
+        selection.dispose();
+    }
+});
+
+function mountHarness(
+    schematicSource = source,
+    camera = new Camera2(new Vec2(400, 400), new Vec2(100, 60), 4),
+    mode = "listener",
+) {
     const original = new SchematicParser().parse(schematicSource);
     const schematic = new KicadSch("fixture.kicad_sch", original);
     const theme = themes.default.schematic;
@@ -119,10 +227,15 @@ function mountHarness(schematicSource = source, camera = new Camera2(new Vec2(40
     const operations = [];
     const dragStarts = [];
     const viewer = { canvas, layers, viewport: { camera }, commentModeEnabled: false, draw() {} };
-    const selection = new SchematicSelection(viewer, schematic, original, painter, localOnly ? undefined : {
-        onCommit: (operation) => operations.push(operation),
+    const selection = new SchematicSelection(viewer, schematic, original, painter, mode === "local" ? undefined : {
+        onCommit(operation) {
+            operations.push(operation);
+            if (mode === "hosted") {
+                selection.applySelection(operation.items);
+            }
+        },
         onDragStart: () => dragStarts.push(operations.length),
-    }, true);
+    }, true, mode !== "hosted");
 
     const screen = (x, y) => camera.world_to_screen(new Vec2(x, y));
     const pointer = (name, x, y, target = name === "pointerdown" ? canvas : host) => {
@@ -422,6 +535,24 @@ function mockSchematicMount(t) {
     return { canvas, camera };
 }
 
+test("the properties panel still receives the original symbol without a connected host", async (t) => {
+    const { canvas, camera } = mockSchematicMount(t);
+    canvas.ownerDocument = Object.assign(new EventTarget(), canvas.ownerDocument);
+    canvas.ownerDocument.defaultView.CustomEvent = CustomEvent;
+    const model = new SchematicParser().parse(source);
+    const commits = [];
+    const rendered = await renderSchematic(model, {
+        canvas,
+        selection: { delegateToHost: true, onCommit: operation => commits.push(operation) },
+    });
+    t.after(() => rendered.dispose());
+    const pos = new Vec2(100, 60);
+    const point = camera.world_to_screen(pos);
+    rendered.viewer.on_click(pos, { button: 0, clientX: point.x, clientY: point.y });
+    assert.equal(commits.length, 1);
+    assert.strictEqual(commits[0].items[0].data, model.symbols[0]);
+});
+
 test("the 0.2.8 renderSchematic options deliver raw schematic objects to onCommit", async (t) => {
     const { canvas, camera } = mockSchematicMount(t);
     const commits = [];
@@ -502,7 +633,12 @@ test("Ctrl uses the latest DSH selection after the host removes a symbol", async
             },
         });
     });
-    const rendered = await renderSchematic(new SchematicParser().parse(source), { canvas, interactive: true });
+    const panel = [];
+    const rendered = await renderSchematic(new SchematicParser().parse(source), {
+        canvas,
+        interactive: true,
+        selection: { delegateToHost: true, onCommit: operation => panel.push(operation) },
+    });
     t.after(() => rendered.dispose());
     const pos = new Vec2(100, 60);
     const point = camera.world_to_screen(pos);
@@ -516,11 +652,22 @@ test("Ctrl uses the latest DSH selection after the host removes a symbol", async
     assert.deepEqual(commits.map(op => op.items.map(item => item.kind)), [
         ["schematic-symbol"], ["schematic-symbol"], [],
     ]);
+    assert.deepEqual(panel.map(op => op.items.map(item => item.kind)), [
+        ["sch-symbol"], ["sch-symbol"], [],
+    ]);
     assert.deepEqual(commits.map(op => op.mode), ["replace", "replace", "replace"]);
+    const beforeRestore = panel.length;
+    rendered.viewer.draw = () => {};
+    controller.restoreSelection(commits[0].items);
+    assert.equal(commits.length, 3);
+    assert.equal(panel.length, beforeRestore);
+    toggle();
+    assert.deepEqual(commits[3].items, []);
+    assert.deepEqual(panel[3].items, []);
 });
 
 test("schematic applies selection for cross-probing without host callbacks", () => {
-    const { selection, click } = mountHarness(undefined, undefined, true);
+    const { selection, click } = mountHarness(undefined, undefined, "local");
     const applied = [];
     selection.onSelectionApplied = () => applied.push(selection.selectedComponentIds());
     try {
