@@ -2,33 +2,40 @@ import type { Pcb } from "../types";
 import { createProbeIndex, footprintCounts, toPcb, toSchematic, type CrossProbeProject, type ProbeIndex } from "./matching";
 
 interface ProbeControl {
-    onSelectionApplied?: () => void;
+    // Selections restored by the host also request focus. Ordinary host edits only refresh highlights.
+    onSelectionApplied?: (shouldFocus: boolean) => void;
     onSelectionDisposed?: () => void;
     selectedComponentIds(): string[];
     clearLocalSelection(): void;
     setHighlight(ids: readonly string[]): void;
     readonly focusFootprintId?: string;
-    focusHighlight?(): void;
+    focusHighlight(focusSymbolId?: string): boolean | "waiting";
     cancelGesture(): void;
 }
 
-type Drawing = { kind: "pcb"; board: Pcb } | {
+type Drawing = { kind: "pcb"; board: Pcb; onFocus?: () => void } | {
     kind: "schematic";
     sheetPath: string;
     onSheets?: (counts: ReadonlyMap<string, number>) => void;
     onFocus?: (sheetPath: string) => void;
 };
-type Binding = { control?: ProbeControl } & Drawing;
+type Binding = { control?: ProbeControl; canvas?: HTMLCanvasElement } & Drawing;
+type PcbBinding = Extract<Binding, { kind: "pcb" }>;
+type SchematicBinding = Extract<Binding, { kind: "schematic" }>;
+type PendingFocus =
+    | { kind: "selection"; footprintId?: string }
+    | { kind: "sheet"; path: string; footprintId?: string };
 
 /** One instance belongs to one review tab and one pair of files. */
 export class CrossProbeMediator {
-    #pcb?: Binding;
-    #schematic?: Binding;
+    #pcb?: PcbBinding;
+    #schematic?: SchematicBinding;
     #source?: Binding;
     #index?: ProbeIndex;
     #disposed = false;
-    #navigate = false;
-    #focusId?: string;
+    // Keep only the latest request while the target mounts, changes sheets or waits for layout.
+    #pending?: PendingFocus;
+    #resize?: ResizeObserver;
 
     constructor(private readonly project: CrossProbeProject) {}
 
@@ -38,7 +45,7 @@ export class CrossProbeMediator {
             return;
         }
         const binding: Binding = { ...drawing };
-        if (drawing.kind === "pcb") {
+        if (binding.kind === "pcb") {
             this.#detach(this.#pcb);
             this.#pcb = binding;
         } else {
@@ -46,12 +53,13 @@ export class CrossProbeMediator {
             this.#schematic = binding;
         }
         return {
-            attach: (control: ProbeControl) => {
+            attach: (control: ProbeControl, canvas: HTMLCanvasElement) => {
                 if (binding !== this.#pcb && binding !== this.#schematic) {
                     return;
                 }
                 binding.control = control;
-                control.onSelectionApplied = () => this.#accept(binding);
+                binding.canvas = canvas;
+                control.onSelectionApplied = shouldFocus => this.#accept(binding, shouldFocus);
                 control.onSelectionDisposed = () => this.#detach(binding);
                 this.#projectSelection();
             },
@@ -59,27 +67,59 @@ export class CrossProbeMediator {
         };
     }
 
-    #accept(binding: Binding) {
+    #accept(binding: Binding, shouldFocus: boolean) {
+        this.#cancelFocus();
         if (this.#source !== binding) {
             this.#source?.control?.clearLocalSelection();
             binding.control?.setHighlight([]);
             this.#source = binding;
         }
-        this.#navigate = binding === this.#pcb;
-        this.#focusId = binding.control?.focusFootprintId;
+        if (shouldFocus) {
+            this.#pending = { kind: "selection", footprintId: binding.control?.focusFootprintId };
+        }
         this.#projectSelection();
+    }
+
+    #cancelFocus() {
+        this.#pending = undefined;
+        this.#resize?.disconnect();
+        this.#resize = undefined;
+    }
+
+    #focusTarget(target: Binding, focusSymbolId?: string) {
+        if (!this.#pending || !target.control) {
+            return;
+        }
+        try {
+            const result = target.control.focusHighlight(focusSymbolId);
+            if (result === "waiting" && target.canvas && typeof ResizeObserver !== "undefined") {
+                const request = this.#pending;
+                this.#resize ??= new ResizeObserver(() => {
+                    if (this.#pending === request && (target === this.#pcb || target === this.#schematic)) {
+                        this.#focusTarget(target, focusSymbolId);
+                    }
+                });
+                this.#resize.observe(target.canvas);
+                return;
+            }
+            this.#cancelFocus();
+            if (result === true) {
+                if (target.kind === "pcb") {
+                    target.onFocus?.();
+                } else {
+                    target.onFocus?.(target.sheetPath);
+                }
+            }
+        } catch (error) {
+            this.#cancelFocus();
+            console.warn("Could not position cross-probe target", error);
+        }
     }
 
     #projectSelection() {
         const pcb = this.#pcb;
         const sch = this.#schematic;
-        if (
-            !this.#source ||
-            pcb?.kind !== "pcb" ||
-            sch?.kind !== "schematic" ||
-            !pcb.control ||
-            !sch.control
-        ) {
+        if (!this.#source || !pcb?.control || !sch?.control) {
             return;
         }
         const fromBoard = this.#source === pcb;
@@ -89,46 +129,65 @@ export class CrossProbeMediator {
             sch.onSheets?.(new Map());
         }
         if (!ids.length) {
+            this.#cancelFocus();
             target.setHighlight([]);
             return;
         }
         try {
             this.#index ??= createProbeIndex(this.project, pcb.board);
-            const index = this.#index;
-            if (!fromBoard) {
-                target.setHighlight(toPcb(index, sch.sheetPath, ids));
-                return;
-            }
-
-            sch.onSheets?.(footprintCounts(index, ids));
-            const current = toSchematic(index, sch.sheetPath, ids);
-            target.setHighlight(current);
-            if (!sch.onFocus) {
-                return;
-            }
-
-            // Consume navigation once. Manual sheet changes must never bounce back.
-            if (this.#navigate) {
-                this.#navigate = false;
-                const focus = this.#focusId;
-                const wanted = focus && ids.includes(focus) ? [focus] : ids;
-                if (!toSchematic(index, sch.sheetPath, wanted).length) {
-                    const next = this.project.sheets.find(sheet =>
-                        toSchematic(index, sheet.sheetPath, wanted).length > 0);
-                    if (next) {
-                        sch.onFocus(next.sheetPath);
-                        return;
-                    }
-                }
-            }
-            if (current.length) {
-                sch.onFocus(sch.sheetPath);
-                target.focusHighlight?.();
+            if (fromBoard) {
+                this.#syncToSchematic(sch, this.#index, ids);
+            } else {
+                this.#syncToPcb(pcb, this.#index, sch.sheetPath, ids);
             }
         } catch (error) {
+            this.#cancelFocus();
             sch.onSheets?.(new Map());
             target.setHighlight([]);
             console.warn("Could not match ECAD components", error);
+        }
+    }
+
+    #syncToPcb(pcb: PcbBinding, index: ProbeIndex, sheetPath: string, symbolIds: readonly string[]) {
+        const matched = toPcb(index, sheetPath, symbolIds);
+        pcb.control?.setHighlight(matched);
+        if (matched.length) {
+            this.#focusTarget(pcb);
+        } else {
+            this.#cancelFocus();
+        }
+    }
+
+    #syncToSchematic(sch: SchematicBinding, index: ProbeIndex, footprintIds: readonly string[]) {
+        sch.onSheets?.(footprintCounts(index, footprintIds));
+        const current = toSchematic(index, sch.sheetPath, footprintIds);
+        sch.control?.setHighlight(current);
+
+        const pending = this.#pending;
+        if (!pending) {
+            return;
+        }
+        // A page change can mount intervening sheets. Only the requested instance may consume the focus.
+        if (pending.kind === "sheet" && pending.path !== sch.sheetPath) {
+            return;
+        }
+
+        const focus = pending.footprintId;
+        const clicked = focus && footprintIds.includes(focus) ? [focus] : undefined;
+        const symbols = clicked ? toSchematic(index, sch.sheetPath, clicked) : current;
+        if (pending.kind === "selection" && sch.onFocus && !symbols.length) {
+            const next = this.project.sheets.find(sheet =>
+                toSchematic(index, sheet.sheetPath, clicked ?? footprintIds).length > 0);
+            if (next) {
+                this.#pending = { kind: "sheet", path: next.sheetPath, footprintId: focus };
+                sch.onFocus(next.sheetPath);
+                return;
+            }
+        }
+        if (current.length) {
+            this.#focusTarget(sch, clicked && symbols.length === 1 ? symbols[0] : undefined);
+        } else {
+            this.#cancelFocus();
         }
     }
 
@@ -139,6 +198,8 @@ export class CrossProbeMediator {
         if (binding === this.#source) {
             this.clear();
         }
+        this.#resize?.disconnect();
+        this.#resize = undefined;
         if (binding.kind === "schematic" && binding !== this.#source) {
             binding.onSheets?.(new Map());
         }
@@ -156,12 +217,9 @@ export class CrossProbeMediator {
     }
 
     clear() {
-        if (this.#schematic?.kind === "schematic") {
-            this.#schematic.onSheets?.(new Map());
-        }
+        this.#schematic?.onSheets?.(new Map());
         this.#source = undefined;
-        this.#navigate = false;
-        this.#focusId = undefined;
+        this.#cancelFocus();
         for (const binding of [this.#pcb, this.#schematic]) {
             binding?.control?.cancelGesture();
             binding?.control?.clearLocalSelection();

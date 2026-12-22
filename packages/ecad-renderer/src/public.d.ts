@@ -79,12 +79,17 @@ export interface SchematicPreviewSymbolItem extends SelectionItem<"schematic-sym
 }
 
 export interface SchematicRenderOptions extends RenderOptions {
+    /** Root drawing and instance navigation for a retained hierarchy. */
+    readonly rootFilePath?: string;
+    readonly revealSheet?: (sheetPath: string) => boolean;
     /** Distinct selected footprints per matching sheet instance, keyed by its full path. */
     onCrossProbeSheets?: (counts: ReadonlyMap<string, number>) => void;
     /** Opt in to PCB-driven navigation. Open this instance if it differs from the current sheet. */
     onCrossProbeFocus?: (sheetPath: string) => void;
     crossProbe?: CrossProbeMediator;
     selection?: {
+        /** Let the preview host own selection when available, while still observing raw commits. */
+        delegateToHost?: boolean;
         onCommit(operation: RendererSelectionOperation<SchematicSelectionItem>): void;
     };
     /** KiCad hierarchy path for the currently rendered sheet instance. */
@@ -140,6 +145,8 @@ export type RendererSelectionOperation<Item extends EntityRef> =
     | { readonly mode: "replace" | "add"; readonly items: readonly Item[] }
     | { readonly mode: "remove"; readonly items: readonly EntityRef<Item["kind"]>[] };
 export interface RendererSelection<Item extends EntityRef> {
+    /** Reapply an existing selection and reveal it without another user commit. */
+    restoreSelection?(items: readonly EntityRef<Item["kind"]>[]): void;
     applySelection(items: readonly EntityRef<Item["kind"]>[]): void;
     readItem(ref: EntityRef<Item["kind"]>): Item | undefined;
     listItems(): readonly Item[];
@@ -158,6 +165,9 @@ export interface ViewerSelectionHandlers<Item extends EntityRef> {
     onMount(controller: RendererSelection<Item>): void;
 }
 export interface ViewerSelectionRequest<Item extends EntityRef> {
+    /** Root drawing and instance navigation for a retained hierarchy. */
+    readonly rootFilePath?: string;
+    readonly revealSheet?: (sheetPath: string) => boolean;
     readonly instanceId: object;
     readonly source: ViewerSelectionSource;
     readonly canvas: HTMLCanvasElement;
@@ -166,6 +176,8 @@ export interface ViewerSelectionRequest<Item extends EntityRef> {
 }
 export interface PcbRenderOptions extends RenderOptions {
     crossProbe?: CrossProbeMediator;
+    /** Stop fitting the entire board once the paired schematic has positioned it. */
+    onCrossProbeFocus?: () => void;
     selection?: Omit<ViewerSelectionHandlers<PcbSelectionItem>, "onMount">;
 }
 export type ProjectZipSource = string | URL | Blob | ArrayBuffer | Uint8Array | Response;

@@ -156,9 +156,19 @@ export function footprintBounds(geometry: SelectionGeometry, origin: Vec2, camer
     return geometryBounds ? BBox.combine([anchorBounds, geometryBounds]) : anchorBounds;
 }
 
+export function footprintWorldBounds(geometry: SelectionGeometry, origin: Vec2): BBox | undefined {
+    const bounds = projectedBounds(geometry, undefined, () => true);
+    if (bounds?.valid) {
+        return bounds;
+    }
+    if (Number.isFinite(origin.x) && Number.isFinite(origin.y)) {
+        return new BBox(origin.x - 0.25, origin.y - 0.25, 0.5, 0.5);
+    }
+}
+
 function projectedBounds(
     geometry: SelectionGeometry,
-    camera: Camera2,
+    camera: Camera2 | undefined,
     includes: (part: Geometry) => boolean,
 ): BBox | undefined {
     let left = Infinity;
@@ -169,9 +179,9 @@ function projectedBounds(
         if (!includes(item)) {
             continue;
         }
-        const padding = item.radius * camera.zoom;
+        const padding = item.radius * (camera?.zoom ?? 1);
         for (const point of item.points) {
-            const { x, y } = camera.world_to_screen(point);
+            const { x, y } = camera ? camera.world_to_screen(point) : point;
             left = Math.min(left, x - padding);
             top = Math.min(top, y - padding);
             right = Math.max(right, x + padding);

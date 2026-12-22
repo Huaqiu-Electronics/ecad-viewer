@@ -113,6 +113,14 @@ export function schematicPreviewController(
     // DSH currently displays symbols. Direct npm callbacks retain all seven schematic kinds.
     selection.setBoxSelectionKinds(["sch-symbol"]);
     return {
+        restoreSelection(items) {
+            const refs = items.map(symbolRef);
+            if (selection.restoreSelection) {
+                selection.restoreSelection(refs);
+            } else {
+                selection.applySelection(refs);
+            }
+        },
         applySelection(items) {
             selection.applySelection(items.map(symbolRef));
         },

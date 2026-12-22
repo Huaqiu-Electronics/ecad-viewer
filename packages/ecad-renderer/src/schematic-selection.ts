@@ -1,4 +1,5 @@
 import { selectionKey, selectionOperation, visibleSelectionKeys } from "./selection-operation";
+import { focusHighlightedBounds } from "./cross-probe/focus";
 import { Logger } from "../../ecad-viewer-app/src/base/log";
 import { BBox, Vec2 } from "../../ecad-viewer-app/src/base/math";
 import type { Camera2 } from "../../ecad-viewer-app/src/base/math";
@@ -87,7 +88,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     #clickKinds?: ReadonlySet<SchematicSelectionKind>;
     #selected = new Set<string>();
     #highlighted = new Set<string>();
-    onSelectionApplied?: () => void;
+    #committing = false;
+    #restorePending = false;
+    onSelectionApplied?: (shouldFocus: boolean) => void;
     onSelectionDisposed?: () => void;
     #gesture?: Gesture;
     #suppressClick = false;
@@ -204,13 +207,33 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         }
     }
 
-    applySelection(items: readonly SelectionRef[]): void {
+    onRestoreFocus?: () => void;
+
+    restoreSelection(items: readonly SelectionRef[]): void {
         this.#selected = new Set(items.map(selectionKey));
         this.#schedule();
-        this.onSelectionApplied?.();
+        this.#restorePending = true;
+        this.#tryRestoreSelection();
+        this.onSelectionApplied?.(true);
+    }
+
+    #tryRestoreSelection(): void {
+        const result = this.#focus(this.#selected);
+        this.#restorePending = result === "waiting";
+        if (result === true) {
+            this.onRestoreFocus?.();
+        }
+    }
+
+    applySelection(items: readonly SelectionRef[]): void {
+        this.#restorePending = false;
+        this.#selected = new Set(items.map(selectionKey));
+        this.#schedule();
+        this.onSelectionApplied?.(this.#committing);
     }
 
     clearLocalSelection(): void {
+        this.#restorePending = false;
         this.#selected.clear();
         this.#schedule();
     }
@@ -226,20 +249,24 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         return ids;
     }
 
-    focusHighlight(): void {
+    focusHighlight(focusSymbolId?: string): boolean | "waiting" {
+        return this.#focus(this.#highlighted, focusSymbolId);
+    }
+
+    #focus(keys: ReadonlySet<string>, focusSymbolId?: string): boolean | "waiting" {
         const boxes: BBox[] = [];
-        for (const key of this.#highlighted) {
+        let focusPoint: Vec2 | undefined;
+        for (const key of keys) {
             const entry = this.#entries.get(key);
             const bounds = entry && this.#worldBounds(entry);
             if (bounds) {
                 boxes.push(bounds);
+                if (entry.item.id === focusSymbolId) {
+                    focusPoint = bounds.center;
+                }
             }
         }
-        if (boxes.length > 0) {
-            // Use the same world-space margin as SchematicViewer.zoom_fit_item.
-            this.viewer.viewport.camera.bbox = BBox.combine(boxes).grow(20);
-            this.viewer.draw();
-        }
+        return focusHighlightedBounds(this.viewer, "schematic", boxes, focusPoint);
     }
 
     setHighlight(ids: readonly string[]): void {
@@ -287,6 +314,9 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
     }
 
     draw(): void {
+        if (this.#restorePending) {
+            this.#tryRestoreSelection();
+        }
         const overlay = this.#overlay;
         const canvas = this.viewer.canvas;
         const ctx = overlay.getContext("2d");
@@ -536,8 +566,16 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
         // A connected host applies accepted selections; hidden viewers must not re-highlight themselves.
         if (this.applyLocally) {
             this.#applyLocally(operation);
+            this.options?.onCommit(operation);
+            return;
         }
-        this.options?.onCommit(operation);
+        // DSH applies the accepted selection synchronously inside onCommit.
+        this.#committing = true;
+        try {
+            this.options?.onCommit(operation);
+        } finally {
+            this.#committing = false;
+        }
     }
 
     /**
@@ -562,7 +600,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
             }
         }
         this.#schedule();
-        this.onSelectionApplied?.();
+        this.onSelectionApplied?.(true);
     }
 }
 
@@ -578,6 +616,7 @@ export class SchematicSelection implements RendererSelection<SchematicSelectionI
 export class SchematicSelectionViewer extends SchematicViewer {
     #selection?: SchematicSelection;
     #selectionLifetime?: AbortController;
+    #disposed = false;
 
     enableSelection(
         sch: KicadSch,
@@ -616,11 +655,15 @@ export class SchematicSelectionViewer extends SchematicViewer {
     }
 
     protected override on_draw(): void {
+        if (this.#disposed) {
+            return;
+        }
         super.on_draw();
         this.#selection?.draw();
     }
 
     override dispose(): void {
+        this.#disposed = true;
         this.#selectionLifetime?.abort();
         this.#selectionLifetime = undefined;
         this.#selection?.dispose();
