@@ -9,6 +9,7 @@ import { SchematicViewer } from "../../ecad-viewer-app/src/viewers/schematic/vie
 import { glyph_data } from "../../ecad-viewer-app/src/glyph";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
 import type {
+    EcadThemeMode,
     EntityRef,
     PcbRenderOptions,
     PcbRenderResult,
@@ -80,6 +81,11 @@ function target(options: RenderOptions) {
     return canvas;
 }
 
+/** Resolve the canvas theme requested by the host; light remains the default. */
+function resolveTheme(mode: EcadThemeMode | undefined) {
+    return themes.by_mode(mode ?? "light");
+}
+
 async function mount<
     T extends {
         setup(): Promise<void>;
@@ -139,12 +145,13 @@ export async function renderSchematicDocument(
         onFocus: options.onCrossProbeFocus,
     });
     const interactive = options.interactive ?? Boolean(options.selection ?? selectionRegistration ?? probe);
+    const theme = resolveTheme(options.theme);
     let viewer: SchematicViewer | undefined;
     try {
         const selectable = options.selection || selectionRegistration || probe
-            ? new SchematicSelectionViewer(canvas, interactive, themes.default.schematic)
+            ? new SchematicSelectionViewer(canvas, interactive, theme.schematic)
             : undefined;
-        const schematicViewer = selectable ?? new SchematicViewer(canvas, interactive, themes.default.schematic);
+        const schematicViewer = selectable ?? new SchematicViewer(canvas, interactive, theme.schematic);
         viewer = schematicViewer;
         const result = await mount(schematicViewer, schematicDocument as never, canvas, sheetPath);
         if (!selectable) {
@@ -245,6 +252,7 @@ export async function renderBoard(
     });
     const selectionHandlers = options.selection ?? selectionRegistration?.handlers;
 
+    const theme = resolveTheme(options.theme);
     let viewer: RoutingBoardViewer | undefined;
     try {
         // Footprint construction removes Reference and Value from the supplied properties.
@@ -259,7 +267,7 @@ export async function renderBoard(
         viewer = new RoutingBoardViewer(
             canvas,
             options.interactive ?? Boolean(selectionHandlers ?? probe),
-            themes.default.board,
+            theme.board,
             pcb.vias,
         );
         const rendered = await mount(viewer, boardDocument as never, canvas);

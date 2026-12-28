@@ -331,6 +331,29 @@ export class TabHeaderElement extends KCUIElement {
                 break;
             case Sections.end:
                 {
+                    const theme_button = html`<tab-button
+                        title="Toggle light/dark canvas theme"
+                        class="end">${document.documentElement.dataset["colorMode"] ===
+                    "dark"
+                    ? "Light"
+                    : "Dark"}</tab-button>` as HTMLElement;
+                    theme_button.addEventListener("click", () => {
+                        const next =
+                            document.documentElement.dataset["colorMode"] ===
+                            "dark"
+                                ? "light"
+                                : "dark";
+                        window.ecadSetTheme?.(next);
+                    });
+                    window.addEventListener("ecad:theme:change", () => {
+                        theme_button.textContent =
+                            document.documentElement.dataset["colorMode"] ===
+                            "dark"
+                                ? "Light"
+                                : "Dark";
+                    });
+                    section.appendChild(theme_button);
+
                     const full_screen = html`<tab-button
                         title="Switch full screen mode"
                         icon="svg:full_screen"

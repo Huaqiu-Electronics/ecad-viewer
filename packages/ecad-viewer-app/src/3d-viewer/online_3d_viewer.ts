@@ -48,6 +48,11 @@ export class Online3dViewer extends KCUIElement {
                 }
             },
         );
+
+        window.addEventListener("ecad:theme:change", (evt: Event) => {
+            const theme = (evt as CustomEvent).detail;
+            this._viewer_container?.setTheme(theme);
+        });
     }
 
     override connectedCallback() {
@@ -103,6 +108,9 @@ export class Online3dViewer extends KCUIElement {
 
     override render() {
         this._viewer_container = new Viewer(this);
+        this._viewer_container.setTheme(
+            (window as any).__ecad_three_d_theme ?? { background: "#F1F1F1" },
+        );
         this._canvas = this._viewer_container.renderer.domElement;
         return html` ${this._canvas}`;
     }

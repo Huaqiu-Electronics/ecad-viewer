@@ -17,7 +17,6 @@ import { Viewer } from "./viewer";
 import { later } from "../../base/async";
 import { DrawingSheetPainter } from "../drawing-sheet/painter";
 import { is_showing_design_block } from "../../ecad-viewer/ecad_viewer_global";
-import { Color } from "../../graphics";
 
 type ViewableDocument = DrawingSheetDocument &
     PaintableDocument & {
@@ -94,9 +93,7 @@ export abstract class DocumentViewer<
         }
 
         // Update the renderer's background color to match the theme.
-        this.renderer.background_color = is_showing_design_block()
-            ? Color.white
-            : this.theme.background;
+        this.renderer.background_color = this.theme.background;
 
         // Load the default drawing sheet.
         if (!this.drawing_sheet) {

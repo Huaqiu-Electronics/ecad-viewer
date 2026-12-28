@@ -189,6 +189,9 @@ export interface ViewerSelectionRequest<Item extends EntityRef> {
     connect(handlers: ViewerSelectionHandlers<Item>): void;
 }
 
+/** Canvas colour scheme; use `"dark"` to follow a dark host theme. */
+export type EcadThemeMode = "light" | "dark";
+
 export interface RenderOptions {
     /** Canvas to render into. A canvas is created when omitted. */
     canvas?: HTMLCanvasElement;
@@ -197,6 +200,8 @@ export interface RenderOptions {
     interactive?: boolean;
     /** Absolute source path, when supplied by the document host. */
     filePath?: string;
+    /** Canvas colour scheme. Defaults to `"light"` (KiCad Default look). */
+    theme?: EcadThemeMode;
 }
 
 export interface PcbRenderOptions extends RenderOptions {

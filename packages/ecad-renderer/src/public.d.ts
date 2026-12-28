@@ -4,7 +4,8 @@ export type Pcb = boardProto.I_KicadPCB;
 export type Footprint = boardProto.I_Footprint;
 export type Schematic = schematicProto.I_KicadSch;
 export type Symbol = schematicProto.I_LibSymbol;
-export interface RenderOptions { canvas?: HTMLCanvasElement; container?: HTMLElement; interactive?: boolean; filePath?: string; }
+export type EcadThemeMode = "light" | "dark";
+export interface RenderOptions { canvas?: HTMLCanvasElement; container?: HTMLElement; interactive?: boolean; filePath?: string; theme?: EcadThemeMode; }
 export interface RenderResult<TViewer = unknown> { canvas: HTMLCanvasElement; viewer: TViewer; dispose(): void; }
 /** A PCB coordinate in millimeters. */
 export interface RoutingPoint { readonly x: number; readonly y: number; }

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
 import type {
     CrossProbeMediator,
+    EcadThemeMode,
     SchematicRenderOptions,
 } from "@huaqiu/ecad-renderer";
 
@@ -52,6 +53,8 @@ interface CommittedSelection {
 }
 
 export interface KicadCanvasProps {
+    /** Canvas colour scheme; defaults to `"light"`. Pass `"dark"` on a dark host. */
+    theme?: EcadThemeMode;
     kind: EcadCanvasKind;
     /** 已解析好的 proto；同一份文档请保持引用稳定，引用变了就会整块重画 */
     data: schematicProto.I_KicadSch | boardProto.I_KicadPCB;
@@ -78,6 +81,7 @@ export interface KicadCanvasProps {
 }
 
 export function KicadCanvas({
+    theme,
     kind,
     data,
     filePath,
@@ -244,6 +248,7 @@ export function KicadCanvas({
                               {
                                   canvas,
                                   interactive: true,
+                                  ...(theme ? { theme } : {}),
                                   ...selectionOption,
                                   ...(rootFilePath ? { rootFilePath } : {}),
                                   revealSheet(path: string) {
@@ -296,6 +301,7 @@ export function KicadCanvas({
                               canvas,
                               container,
                               interactive: true,
+                              ...(theme ? { theme } : {}),
                               ...(crossProbe
                                   ? { crossProbe, onCrossProbeFocus: stopAutoFit }
                                   : {}),
@@ -563,7 +569,7 @@ export function KicadCanvas({
             dispose?.();
             handlers.current.onReady?.(null);
         };
-    }, [epoch, kind, data, filePath, rootFilePath, sheetPath, crossProbe]);
+    }, [epoch, theme, kind, data, filePath, rootFilePath, sheetPath, crossProbe]);
 
     return (
         <div className="ecad-canvas-stage" ref={containerRef}>

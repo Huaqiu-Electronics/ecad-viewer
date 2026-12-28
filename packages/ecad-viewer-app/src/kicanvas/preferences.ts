@@ -22,16 +22,74 @@ export class Preferences extends EventTarget {
     public save() {
         this.storage.set("theme", this.theme.name);
         this.storage.set("alignControlsWithKiCad", this.alignControlsWithKiCad);
+        this.apply_to_document();
         this.dispatchEvent(new PreferencesChangeEvent({ preferences: this }));
     }
 
     public load() {
-        this.theme = themes.by_name(
-            this.storage.get("theme", themes.default.name),
-        );
+        let theme_name = this.storage.get("theme", themes.default.name);
+
+        // URL parameters take precedence over saved preferences so that
+        // `?theme=dark` / `?theme=light` always work on first load.
+        const url_params = new URLSearchParams(window.location.search);
+        const url_theme = url_params.get("theme");
+        if (url_theme) {
+            theme_name = url_theme;
+        } else if (url_params.has("whitebg")) {
+            const white_bg = url_params.get("whitebg");
+            if (white_bg === null || white_bg === "" || white_bg === "true") {
+                theme_name = "kicad-light";
+            }
+        }
+
+        this.theme = themes.by_name(theme_name);
         this.alignControlsWithKiCad = this.storage.get(
             "alignControlsWithKiCad",
             false,
+        );
+        this.apply_to_document();
+    }
+
+    /**
+     * Publish theme-derived CSS variables and broadcast the 3D theme so that
+     * separately bundled renderers (e.g. 3d-viewer) stay in sync.
+     */
+    public apply_to_document() {
+        if (typeof document === "undefined") return;
+
+        const theme = this.theme;
+        const is_dark = theme.schematic.background.grayscale.r < 0.5;
+        const root = document.documentElement;
+
+        root.style.setProperty("--canvas-bg", theme.schematic.background.to_css());
+        root.style.setProperty(
+            "--canvas-fg",
+            is_dark ? "#f8f8f0" : "#131218",
+        );
+        root.style.setProperty(
+            "--canvas-border",
+            is_dark ? "#3a384a" : "#ddd",
+        );
+        root.style.setProperty(
+            "--canvas-alt-bg",
+            is_dark ? "#1d1c26" : "#f9f9f9",
+        );
+        root.style.setProperty(
+            "--canvas-header-bg",
+            is_dark ? "#2b2938" : "#666",
+        );
+        root.style.setProperty(
+            "--canvas-header-fg",
+            is_dark ? "#f8f8f0" : "#ffffff",
+        );
+        root.dataset["colorMode"] = is_dark ? "dark" : "light";
+
+        const three_d = theme.three_d ?? {
+            background: is_dark ? "#1e1d26" : "#F1F1F1",
+        };
+        (window as any).__ecad_three_d_theme = three_d;
+        window.dispatchEvent(
+            new CustomEvent("ecad:theme:change", { detail: three_d }),
         );
     }
 }

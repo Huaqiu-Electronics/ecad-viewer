@@ -24,8 +24,10 @@ import {
     Object3D,
     type Object3DEventMap,
     BufferGeometry,
+    CanvasTexture,
     Material,
     SkinnedMesh,
+    SRGBColorSpace,
     type NormalBufferAttributes,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -39,6 +41,20 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { environments } from "./environments";
 
 const DEFAULT_CAMERA = "[default]";
+
+export interface ThreeDThemeColors {
+    background: string;
+    background_top?: string;
+    background_bottom?: string;
+}
+
+const DEFAULT_THREE_D_THEME: ThreeDThemeColors = {
+    background: "#F1F1F1",
+};
+
+function getInitialThreeDTheme(): ThreeDThemeColors {
+    return (window as any).__ecad_three_d_theme ?? DEFAULT_THREE_D_THEME;
+}
 
 const MANAGER = new LoadingManager();
 const THREE_PATH = `https://unpkg.com/three@0.${REVISION}.x`;
@@ -81,6 +97,8 @@ export class Viewer {
     };
     prevTime: number;
     backgroundColor: Color;
+    backgroundTexture: CanvasTexture | null;
+    currentTheme: ThreeDThemeColors;
     scene: Scene;
     defaultCamera: PerspectiveCamera;
     activeCamera: any;
@@ -111,6 +129,8 @@ export class Viewer {
         this.clips = [];
         this.gui = null;
 
+        this.currentTheme = getInitialThreeDTheme();
+
         this.state = {
             environment: environments[1]!.name,
             background: false,
@@ -130,7 +150,7 @@ export class Viewer {
             ambientColor: "#FFFFFF",
             directIntensity: 0.8 * Math.PI, // TODO(#116)
             directColor: "#FFFFFF",
-            bgColor: "#F1F1F1",
+            bgColor: this.currentTheme.background,
 
             pointSize: 1.0,
         };
@@ -138,6 +158,7 @@ export class Viewer {
         this.prevTime = 0;
 
         this.backgroundColor = new Color(this.state.bgColor);
+        this.backgroundTexture = null;
 
         this.scene = new Scene();
         this.scene.background = this.backgroundColor;
@@ -151,7 +172,7 @@ export class Viewer {
         this.renderer = new WebGLRenderer({
             antialias: true,
         });
-        this.renderer.setClearColor(0xcccccc);
+        this.setTheme(this.currentTheme);
         this.renderer.setPixelRatio(window.devicePixelRatio);
         this.renderer.setSize(el.clientWidth, el.clientHeight);
 
@@ -457,7 +478,7 @@ export class Viewer {
             this.scene.environment = envMap;
             this.scene.background = this.state.background
                 ? envMap
-                : this.backgroundColor;
+                : (this.backgroundTexture ?? this.backgroundColor);
         });
     }
 
@@ -553,8 +574,52 @@ export class Viewer {
         }
     }
 
-    updateBackground() {
+    /**
+     * Apply a canvas theme's 3D background (solid color or KiCad-style
+     * vertical gradient) and synchronize the WebGL clear color.
+     */
+    setTheme(theme: ThreeDThemeColors) {
+        if (!theme) return;
+
+        this.currentTheme = theme;
+        this.state.bgColor = theme.background || DEFAULT_THREE_D_THEME.background;
         this.backgroundColor.set(this.state.bgColor);
+        if (this.renderer) {
+            this.renderer.setClearColor(this.backgroundColor);
+        }
+
+        if (this.backgroundTexture) {
+            this.backgroundTexture.dispose();
+            this.backgroundTexture = null;
+        }
+
+        if (theme.background_top && theme.background_bottom) {
+            const canvas = document.createElement("canvas");
+            canvas.width = 2;
+            canvas.height = 256;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+                const gradient = ctx.createLinearGradient(
+                    0,
+                    0,
+                    0,
+                    canvas.height,
+                );
+                gradient.addColorStop(0, theme.background_top);
+                gradient.addColorStop(1, theme.background_bottom);
+                ctx.fillStyle = gradient;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                const texture = new CanvasTexture(canvas);
+                texture.colorSpace = SRGBColorSpace;
+                this.backgroundTexture = texture;
+            }
+        }
+
+        this.scene.background = this.backgroundTexture ?? this.backgroundColor;
+    }
+
+    updateBackground() {
+        this.setTheme(this.currentTheme);
     }
 
     /**

@@ -55,6 +55,11 @@ export const ecadStyles = `
   --ecad-section: var(--panel-accent);
 }
 
+/* Dark canvas: match kicad-dark's schematic background instead of pure black. */
+${S}[data-ecad-theme='dark'] {
+  --ecad-canvas-bg: #131218;
+}
+
 /* 作用域根：lite 原来靠 html/body/#root 撑满，这里改由容器自己撑满并当定位基准。
    悬浮球和返回按钮因此从 fixed 变成 absolute，跟着面板走而不是跟着视口走。 */
 ${S} {
