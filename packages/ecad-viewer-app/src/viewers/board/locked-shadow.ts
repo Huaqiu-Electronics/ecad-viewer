@@ -28,19 +28,20 @@ export const LOCKED_SHADOW_MARGIN = 0.4;
 
 /** KiCad's default color for LAYER_LOCKED_ITEM_SHADOW. */
 export const DEFAULT_LOCKED_SHADOW_COLOR = "rgba(255, 38, 226, 0.5)";
+export const LIGHT_LOCKED_SHADOW_COLOR = "rgba(200, 30, 170, 0.35)";
 
 /**
- * Get the locked-shadow colour from the board theme, falling back to KiCad's
- * built-in default when the theme doesn't define `locked_shadow`.
+ * Get the locked-shadow colour from the board theme, falling back to a
+ * background-aware default when the theme doesn't define `locked_shadow`.
  */
 export function locked_shadow_color(theme: BoardTheme): Color {
-    const configured = (theme as unknown as Record<string, unknown>)[
-        "locked_shadow"
-    ];
-    if (configured instanceof Color) {
-        return configured.copy();
+    if (theme.locked_shadow instanceof Color) {
+        return theme.locked_shadow.copy();
     }
-    return Color.from_css(DEFAULT_LOCKED_SHADOW_COLOR);
+    const is_light = theme.background.grayscale.r > 0.5;
+    return Color.from_css(
+        is_light ? LIGHT_LOCKED_SHADOW_COLOR : DEFAULT_LOCKED_SHADOW_COLOR,
+    );
 }
 
 /**

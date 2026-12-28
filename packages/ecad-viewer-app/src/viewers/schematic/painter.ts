@@ -604,7 +604,8 @@ class PaperPainter extends SchematicItemPainter {
 
     paint(layer: ViewLayer, ss: BBox) {
         if (layer.name == LayerNames.drawing_sheet_bg) {
-            this.gfx.polygon(Polygon.from_BBox(ss, Color.white));
+            // The paper background follows the active theme, not a hardcoded white.
+            this.gfx.polygon(Polygon.from_BBox(ss, this.theme.background));
         }
     }
 }
@@ -632,11 +633,17 @@ class SchematicSheetPainter extends SchematicItemPainter {
             ss.size.y,
         );
 
-        if (layer.name == LayerNames.interactive) {
+        // A transparent sheet_background means "same as the canvas" (KiCad's
+        // default). Passing it to gfx.polygon() would make prep_polygon()
+        // substitute renderer.state.fill (theme.note), painting sheet symbols
+        // in the bright note colour.
+        const show_fill = !fill_color.is_transparent_black;
+
+        if (layer.name == LayerNames.interactive && show_fill) {
             this.gfx.polygon(Polygon.from_BBox(bbox.grow(3), fill_color));
         }
 
-        if (layer.name == LayerNames.symbol_background) {
+        if (layer.name == LayerNames.symbol_background && show_fill) {
             this.gfx.polygon(Polygon.from_BBox(bbox, fill_color));
         }
 

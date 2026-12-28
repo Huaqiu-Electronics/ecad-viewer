@@ -1,4 +1,7 @@
 import { BoardContentReady } from "../viewers/base/events";
+import { Preferences } from "../kicanvas/preferences";
+import themes from "../kicanvas/themes";
+import type { ThreeDTheme } from "../kicad/theme";
 import type { DesignURLs } from "./design_urls";
 
 type PAGES = "sch" | "pcb" | "3d" | "bom" | "full" | "design_block";
@@ -14,7 +17,12 @@ declare global {
         default_page?: PAGES;
         design_urls?: DesignURLs;
         hide_header?: boolean;
+        /** Deprecated: kept for URL/embed compatibility; use `theme` instead. */
         white_bg?: boolean;
+        /** Canvas theme name: "kicad-light" | "kicad-dark" | "kicad" | "witchhazel". */
+        theme?: string;
+        __ecad_three_d_theme?: ThreeDTheme;
+        ecadSetTheme?: (name: string) => void;
     }
 }
 
@@ -43,6 +51,13 @@ export const load_ecad_viewer_conf = () => {
     if (whiteBg !== null) {
         window.white_bg = whiteBg === "true" || whiteBg === "";
     }
+
+    window.theme = Preferences.INSTANCE.theme.name;
+    window.ecadSetTheme = (name: string) => {
+        Preferences.INSTANCE.theme = themes.by_name(name);
+        window.theme = Preferences.INSTANCE.theme.name;
+        Preferences.INSTANCE.save();
+    };
 
     const base64_encoded_design_urls = urlParams.get("design_urls");
 

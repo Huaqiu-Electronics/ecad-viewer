@@ -69,7 +69,7 @@ export class ECadViewer extends KCUIElement implements InputContainer {
                 width: 100%;
                 max-height: 100%;
                 aspect-ratio: 1.414;
-                background-color: white;
+                background-color: var(--canvas-bg, var(--bg));
                 color: var(--fg);
                 contain: layout paint;
             }

@@ -6,7 +6,7 @@ import { useLocale } from "./use-locale";
 import type { boardProto, schematicProto } from "@huaqiu/kicad-sexpr-parser";
 
 import { selectableNodes, type HierarchyNode } from "./hierarchy";
-import type { CrossProbeMediator } from "@huaqiu/ecad-renderer";
+import type { CrossProbeMediator, EcadThemeMode } from "@huaqiu/ecad-renderer";
 import { DrawerResizeHandle, useDrawerWidth } from "./drawerWidth";
 import { isAbsolutePath } from "./paths";
 import { HierarchyTree } from "./HierarchyTree";
@@ -20,6 +20,8 @@ type DrawerTab = "hierarchy" | "layer" | "props";
 
 /** A complete viewer; the consumer owns file access and project discovery. */
 export interface EcadViewerProps {
+    /** Canvas colour scheme; defaults to `"light"`. Pass `"dark"` on a dark host. */
+    theme?: EcadThemeMode;
     kind: EcadCanvasKind;
     data?: schematicProto.I_KicadSch | boardProto.I_KicadPCB;
     filePath?: string;
@@ -124,6 +126,7 @@ function candidateInfo(candidate: unknown): { kind: string; name: string } {
 }
 
 export function EcadViewer({
+    theme,
     data,
     filePath,
     schematics,
@@ -420,12 +423,16 @@ export function EcadViewer({
               ];
 
     return (
-        <div className={ECAD_SCOPE_CLASS}>
+        <div
+            className={ECAD_SCOPE_CLASS}
+            {...(theme ? { "data-ecad-theme": theme } : {})}
+        >
             <style>{ecadStyles}</style>
 
             <div className="ecad-root-canvas" ref={hostRef}>
                 {canvasData !== undefined && (
                     <KicadCanvas
+                        theme={theme}
                         crossProbe={crossProbe}
                         // 一个文档一个 canvas：换页/换板时整块换掉 DOM，旧渲染器一定已经被
                         // dispose，不会出现两个 viewer 抢同一块画布、后画的又被旧 dispose 清掉

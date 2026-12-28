@@ -6,11 +6,20 @@
 
 import { Color } from "../base/color";
 
+export interface ThreeDTheme {
+    /** Solid background / clear color, e.g. "#F1F1F1". */
+    background: string;
+    /** Optional vertical gradient (KiCad 3D background_top / background_bottom). */
+    background_top?: string;
+    background_bottom?: string;
+}
+
 export interface Theme {
     name: string;
     friendly_name: string;
     board: BoardTheme;
     schematic: SchematicTheme;
+    three_d?: ThreeDTheme;
 }
 
 export interface BaseTheme {
@@ -101,6 +110,8 @@ export interface BoardTheme extends BaseTheme {
     via_micro: Color;
     via_through: Color;
     worksheet: Color;
+    /** Optional override for KiCad's locked-item shadow color. */
+    locked_shadow?: Color;
 }
 
 export interface SchematicTheme extends BaseTheme {

@@ -543,19 +543,28 @@ export class LayerSet extends BaseLayerSet {
         return color;
     }
 
+    /** True when the board theme uses a light canvas background. */
+    get is_light_background(): boolean {
+        return this.theme.background.grayscale.r > 0.5;
+    }
+
     /**
      * Colour for copper-specific netname label layers, matching
      * PCB_PAINTER::LoadColors: light labels on dark copper, dark labels on
-     * bright copper.
+     * bright copper. Label contrast adapts to light/dark board themes.
      */
     netname_color_for_copper(layer_name: string): Color {
         const copper = this.color_for(layer_name);
         const brightness =
             copper.r * 0.299 + copper.g * 0.587 + copper.b * 0.114;
-        // Softer, slightly grey light labels so pad numbers/net names don't
+        // Softer, slightly grey labels so pad numbers/net names don't
         // overwhelm the copper layer when zoomed out.
-        const light = new Color(204 / 255, 204 / 255, 204 / 255, 0.55);
-        const dark = new Color(0, 0, 0, 0.65);
+        const light = this.is_light_background
+            ? new Color(255 / 255, 255 / 255, 255 / 255, 0.75)
+            : new Color(204 / 255, 204 / 255, 204 / 255, 0.55);
+        const dark = this.is_light_background
+            ? new Color(0, 0, 0, 0.75)
+            : new Color(0, 0, 0, 0.65);
         return brightness > 0.5 ? dark : light;
     }
 
@@ -565,7 +574,9 @@ export class LayerSet extends BaseLayerSet {
     color_for_impl(layer_name: string): Color {
         if (is_via_netname_layer(layer_name) || layer_name === LayerNames.via_netnames) {
             // KiCad via net names are dark/black rather than white.
-            return Color.from_css("rgba(0, 0, 0, 0.9)");
+            return this.is_light_background
+                ? Color.from_css("rgba(30, 30, 30, 0.9)")
+                : Color.from_css("rgba(0, 0, 0, 0.9)");
         }
 
         switch (layer_name) {
@@ -573,7 +584,9 @@ export class LayerSet extends BaseLayerSet {
                 return locked_shadow_color(this.theme);
             case LayerNames.board_outline_area:
                 // KiCad's "Board Area Shadow" default color.
-                return Color.from_css("rgba(100,100,100,0.35)");
+                return this.is_light_background
+                    ? Color.from_css("rgba(100, 100, 100, 0.18)")
+                    : Color.from_css("rgba(100, 100, 100, 0.35)");
             case LayerNames.drawing_sheet:
                 return (this.theme["worksheet"] as Color) ?? Color.white;
             case LayerNames.non_plated_holes:
@@ -588,8 +601,10 @@ export class LayerSet extends BaseLayerSet {
                 return (this.theme["pad_through_hole"] as Color) ?? Color.white;
             case LayerNames.pad_numbers:
             case LayerNames.pad_netnames:
-                // Softer grey-white pad labels with reduced opacity.
-                return Color.from_css("rgba(204, 204, 204, 0.55)");
+                // Pad labels with reduced opacity, adapted to canvas brightness.
+                return this.is_light_background
+                    ? Color.from_css("rgba(40, 40, 40, 0.7)")
+                    : Color.from_css("rgba(204, 204, 204, 0.55)");
         }
 
         let name = layer_name;

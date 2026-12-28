@@ -23,8 +23,8 @@ export class BomViewer extends KCUIElement {
                 width: 100%;
                 height: 100%;
                 aspect-ratio: 1.414;
-                background-color: white;
-                color: var(--fg);
+                background-color: var(--canvas-bg, white);
+                color: var(--canvas-fg, var(--fg));
                 contain: layout paint;
             }
 
@@ -42,12 +42,12 @@ export class BomViewer extends KCUIElement {
             }
             th,
             td {
-                border: 1px solid #ddd;
+                border: 1px solid var(--canvas-border, #ddd);
                 padding: 8px;
                 text-align: left;
                 overflow: hidden;
                 word-wrap: break-word;
-                color: black;
+                color: var(--canvas-fg, #000);
                 text-align: left;
                 vertical-align: top;
                 word-break: break-word; /* Add this line */
@@ -57,7 +57,8 @@ export class BomViewer extends KCUIElement {
             th {
                 top: 0;
                 position: sticky;
-                background: #666;
+                background: var(--canvas-header-bg, #666);
+                color: var(--canvas-header-fg, #fff);
             }
 
             /* Adjust column widths */
@@ -92,15 +93,15 @@ export class BomViewer extends KCUIElement {
                 width: 5%;
             }
             #summary {
-                color: white;
+                color: var(--canvas-header-fg, #fff);
                 text-align: right;
-                background: #666;
+                background: var(--canvas-header-bg, #666);
             }
             tr:nth-child(odd) {
-                background-color: #f9f9f9; /* Alternative color for odd rows */
+                background-color: var(--canvas-alt-bg, #f9f9f9); /* Alternative color for odd rows */
             }
             tr:nth-child(even) {
-                background-color: #ffffff; /* Background color for even rows */
+                background-color: var(--canvas-bg, #ffffff); /* Background color for even rows */
             }
             ::-webkit-scrollbar {
                 position: absolute;

@@ -14,6 +14,7 @@ export type {
 } from "./cross-probe/matching";
 
 export type {
+    EcadThemeMode,
     EntityRef,
     Footprint,
     Pcb,

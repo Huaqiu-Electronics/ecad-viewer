@@ -44,8 +44,7 @@ export abstract class Renderer implements IDisposable {
     }
 
     set background_color(color: Color) {
-        const effectiveColor = (window as any).white_bg ? Color.white : color;
-        this.#background_color = effectiveColor;
+        this.#background_color = color;
         this.canvas.style.backgroundColor = this.#background_color.to_css();
     }
 

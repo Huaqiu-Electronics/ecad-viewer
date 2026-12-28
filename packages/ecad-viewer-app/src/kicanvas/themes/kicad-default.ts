@@ -100,7 +100,7 @@ const theme: Theme = {
     schematic: {
         anchor: Color.from_css("rgb(0, 0, 255)"),
         aux_items: Color.from_css("rgb(0, 0, 0)"),
-        background: Color.from_css("rgb(194, 194, 194)"),
+        background: Color.from_css("rgb(245, 244, 239)"),
         brightened: Color.from_css("rgb(255, 0, 255)"),
         bus: Color.from_css("rgb(0, 0, 132)"),
         bus_junction: Color.from_css("rgb(0, 0, 132)"),
@@ -131,7 +131,7 @@ const theme: Theme = {
         reference: Color.from_css("rgb(0, 100, 100)"),
         shadow: Color.from_css("rgba(199, 235, 255, 0.800)"),
         sheet: Color.from_css("rgb(132, 0, 0)"),
-        sheet_background: Color.from_css("rgb(255, 255, 255)"),
+        sheet_background: Color.from_css("rgba(255, 255, 255, 0)"),
         sheet_fields: Color.from_css("rgb(132, 0, 132)"),
         sheet_filename: Color.from_css("rgb(114, 86, 0)"),
         sheet_label: Color.from_css("rgb(0, 100, 100)"),
@@ -139,6 +139,12 @@ const theme: Theme = {
         value: Color.from_css("rgb(0, 100, 100)"),
         wire: Color.from_css("rgb(0, 150, 0)"),
         worksheet: Color.from_css("rgb(132, 0, 0)"),
+    },
+    // Mirrors KiCad's 3d_viewer.background_top / background_bottom defaults.
+    three_d: {
+        background: "#F1F1F1",
+        background_top: "rgb(204, 204, 230)",
+        background_bottom: "rgb(102, 102, 128)",
     },
 };
 
