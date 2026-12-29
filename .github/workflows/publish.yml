@@ -1,7 +1,6 @@
 name: Publish to Docker
 on:
   release:
-    branches: main
     types:
       - published
 
