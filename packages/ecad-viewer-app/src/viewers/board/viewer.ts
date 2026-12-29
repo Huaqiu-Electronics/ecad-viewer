@@ -7,7 +7,7 @@
 import type { CrossHightAble } from "../../base/cross_highlight_able";
 import { Logger } from "../../base/log";
 import { Vec2 } from "../../base/math";
-import { Color, Renderer } from "../../graphics";
+import { Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
 import type { BoardTheme } from "../../kicad";
 import * as board_items from "../../kicad/board";
@@ -378,7 +378,10 @@ export class BoardViewer extends DocumentViewer<
 
     protected override create_renderer(canvas: HTMLCanvasElement): Renderer {
         const renderer = new WebGL2Renderer(canvas);
-        renderer.background_color = Color.gray;
+        // Use the resolved board theme background so the very first clear
+        // (before DocumentViewer.paint) already matches the light/dark canvas
+        // instead of flashing neutral gray or opaque black.
+        renderer.background_color = this.theme.background;
         return renderer;
     }
 

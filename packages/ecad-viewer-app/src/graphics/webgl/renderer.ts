@@ -64,11 +64,14 @@ export class WebGL2Renderer extends Renderer {
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.GREATER);
 
+        // Size the canvas before clearing: assigning canvas.width/height resets
+        // the drawing buffer to transparent black, which an alpha: false context
+        // presents as opaque black until something clears it again.
+        this.update_canvas_size();
+
         gl.clearColor(...this.background_color.to_array());
         gl.clearDepth(0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-        this.update_canvas_size();
 
         this.#shader_programs.set(
             ShaderTypes.PolygonSet,
@@ -113,6 +116,11 @@ export class WebGL2Renderer extends Renderer {
         this.canvas.height = pixel_h;
 
         this.gl.viewport(0, 0, pixel_w, pixel_h);
+        // Resizing resets the drawing buffer to transparent black (opaque black
+        // with alpha: false); refill it with the current background so a resize
+        // before the next draw does not flash black.
+        this.gl.clearColor(...this.background_color.to_array());
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
         this.projection_matrix = Matrix3.orthographic(logical_w, logical_h);
     }
 

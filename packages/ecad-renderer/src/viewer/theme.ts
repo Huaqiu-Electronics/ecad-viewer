@@ -45,9 +45,11 @@ export const ecadStyles = `
   --panel-selected: color-mix(in srgb, var(--panel-accent) 16%, transparent);
   --panel-font-family: inherit;
   --panel-font-size: 12px;
-  /* 画布底：渲染器自己画图纸/板子，外围露出来的这块按 lite 的做法保持黑，
-     浅色面板里就是一块深色画布，和 KiCad 深色主题的观感一致 */
-  --ecad-canvas-bg: #000;
+  /* 画布底：必须和渲染器在该模式下实际刷的底色一致。canvas 挂载前
+     （loading / 空 / 错误状态）以及画布四周露出来的都是这一块；默认取
+     kicad-light 的 2D 板/图纸底色 #f5f4ef（3D 背景是 #f1f1f1，不要混用），
+     避免浅色宿主里 loading 时闪出一块黑底。 */
+  --ecad-canvas-bg: #f5f4ef;
   /* 属性面板的两个语义色。lite 的 #7fd8ec（淡青）只在深色底上成立，
      所以这里不写死，改用品牌色令牌：宿主换主题时属性栏跟着换，
      分组标题直接用强调色，整栏只有一套配色。 */
@@ -55,7 +57,12 @@ export const ecadStyles = `
   --ecad-section: var(--panel-accent);
 }
 
-/* Dark canvas: match kicad-dark's schematic background instead of pure black. */
+/* 画布底色随画布主题切换，对齐渲染器实际刷的 kicad-light / kicad-dark 2D 底色：
+   kicad-light board/schematic background = rgb(245,244,239)，
+   kicad-dark (witch-hazel) board/schematic background = rgb(19,18,24)。 */
+${S}[data-ecad-theme='light'] {
+  --ecad-canvas-bg: #f5f4ef;
+}
 ${S}[data-ecad-theme='dark'] {
   --ecad-canvas-bg: #131218;
 }
@@ -492,6 +499,14 @@ ${S} .ecad-status.is-error {
   color: var(--panel-text);
   max-width: 420px;
   margin-inline: auto;
+}
+/* 深色画布上的加载/状态文字不能沿用宿主浅色令牌（--panel-text-dim 是深灰绿），
+   否则在浅色宿主里手动切到「深色画布」时几乎看不清。 */
+${S}[data-ecad-theme='dark'] .ecad-status {
+  color: color-mix(in srgb, #f8f8f0 62%, transparent);
+}
+${S}[data-ecad-theme='dark'] .ecad-status.is-error {
+  color: #f8f8f0;
 }
 
 /* ===== 抽屉（方案 A：画布吃满 pane，面板浮在上面） ===== */

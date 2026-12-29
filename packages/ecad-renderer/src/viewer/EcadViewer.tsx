@@ -425,7 +425,7 @@ export function EcadViewer({
     return (
         <div
             className={ECAD_SCOPE_CLASS}
-            {...(theme ? { "data-ecad-theme": theme } : {})}
+            data-ecad-theme={theme ?? "light"}
         >
             <style>{ecadStyles}</style>
 
