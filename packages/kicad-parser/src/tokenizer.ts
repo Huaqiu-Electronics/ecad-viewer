@@ -126,6 +126,12 @@ export function* tokenize(input: string) {
         } else if (state == State.atom) {
             if (is_atom(c)) {
                 continue;
+            } else if (c === "(") {
+                // Compact S-expressions may omit whitespace between an
+                // atom and an opening parenthesis, e.g. "kicad_sch(version".
+                yield new Token(Token.ATOM, input.substring(start_idx, i));
+                state = State.none;
+                yield open_token;
             } else if (c === ")" || is_whitespace(c)) {
                 yield new Token(Token.ATOM, input.substring(start_idx, i));
                 state = State.none;
@@ -151,6 +157,13 @@ export function* tokenize(input: string) {
             } else if (is_atom(c)) {
                 state = State.atom;
                 continue;
+            } else if (c === "(") {
+                yield new Token(
+                    Token.NUMBER,
+                    parseFloat(input.substring(start_idx, i)),
+                );
+                state = State.none;
+                yield open_token;
             } else if (c === ")" || is_whitespace(c)) {
                 yield new Token(
                     Token.NUMBER,
@@ -175,6 +188,11 @@ export function* tokenize(input: string) {
                 ["a", "b", "c", "d", "e", "f", "_"].includes(c.toLowerCase())
             ) {
                 continue;
+            } else if (c === "(") {
+                const hexstr = input.substring(start_idx, i).replace("_", "");
+                yield new Token(Token.NUMBER, Number.parseInt(hexstr, 16));
+                state = State.none;
+                yield open_token;
             } else if (c === ")" || is_whitespace(c)) {
                 const hexstr = input.substring(start_idx, i).replace("_", "");
                 yield new Token(Token.NUMBER, Number.parseInt(hexstr, 16));
