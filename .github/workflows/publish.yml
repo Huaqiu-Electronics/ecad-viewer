@@ -1,80 +1,61 @@
-name: Publish to Docker
-on:
-  release:
-    types:
-      - published
+name: Publish ECAD Viewer Service Docker Image
 
+on:
+  push:
+    branches:
+      - ecad-viewer-service
   workflow_dispatch:
 
 permissions:
-  packages: write
   contents: read
+  packages: write
+
+concurrency:
+  group: ecad-viewer-service-docker
+  cancel-in-progress: false
+
 jobs:
-  publish-ecad-viewer-service:
+  publish:
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/ecad-viewer-service'
     steps:
-      - name: Get latest tag
-        uses: oprypin/find-latest-tag@v1
-        with:
-          repository: Huaqiu-Electronics/ecad-viewer
-          releases-only: true
-        id: latest-release
-
-      - name: Checkout
+      - name: Checkout service branch
         uses: actions/checkout@v4
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/Huaqiu-Electronics/ecad-viewer-service
-          tags: ${{ steps.latest-release.outputs.tag }}
+          ref: ecad-viewer-service
 
-      - name: Login to GHCR
+      - name: Set image version
+        id: version
+        shell: bash
+        run: |
+          echo "version=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.Huaqiu_Electronics_TOKEN }}
-      - name: Build container
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            IMAGE_TAG=${{ steps.latest-release.outputs.tag }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-
-  publish-ecad-viewer-service-aliyun:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Get latest tag
-        uses: oprypin/find-latest-tag@v1
-        with:
-          repository: Huaqiu-Electronics/ecad-viewer
-          releases-only: true
-        id: latest-release
-
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: registry.cn-shanghai.aliyuncs.com/kicad/ecad-viewer-service
-          tags: ${{ steps.latest-release.outputs.tag }}
-
-      - name: Login to aliyun
+      - name: Log in to Aliyun Container Registry
         uses: docker/login-action@v3
         with:
           registry: registry.cn-shanghai.aliyuncs.com
           username: Liangtie
           password: ${{ secrets.ALIYUNCS_DOCKER_PASSWORD }}
-      - name: Build container
-        uses: docker/build-push-action@v5
+
+      - name: Build and publish Docker image to GHCR and Aliyun
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: |
+            ghcr.io/huaqiu-electronics/ecad-viewer-service:latest
+            ghcr.io/huaqiu-electronics/ecad-viewer-service:${{ steps.version.outputs.version }}
+            registry.cn-shanghai.aliyuncs.com/kicad/ecad-viewer-service:latest
+            registry.cn-shanghai.aliyuncs.com/kicad/ecad-viewer-service:${{ steps.version.outputs.version }}
           build-args: |
-            IMAGE_TAG=${{ steps.latest-release.outputs.tag }}
+            IMAGE_TAG=${{ steps.version.outputs.version }}
