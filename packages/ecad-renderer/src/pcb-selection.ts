@@ -693,7 +693,7 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
         const menu = document.createElement("div");
         menu.setAttribute("role", "group");
         menu.setAttribute("aria-label", "PCB selection");
-        menu.style.cssText = "position:fixed;z-index:1000;display:grid;padding:4px;background:Canvas;color:CanvasText;border:1px solid GrayText;max-width:calc(100vw - 16px);max-height:40vh;overflow:auto";
+        menu.style.cssText = "position:fixed;z-index:1000;display:grid;gap:2px;padding:4px;background:var(--panel-popover-bg,#fff);color:var(--panel-text,#1f2328);border:1px solid var(--panel-line-strong,#c8c8c8);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.35);max-width:calc(100vw - 16px);max-height:40vh;overflow:auto";
         this.#menu = menu;
         this.#menuAbort = new AbortController();
         const { signal } = this.#menuAbort;
@@ -701,9 +701,17 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             const { item, node } = candidate;
             const button = document.createElement("button");
             button.type = "button";
-            button.style.cssText = "display:grid;gap:2px;min-width:0;padding:5px 8px;text-align:left;overflow-wrap:anywhere";
+            button.style.cssText = "display:grid;gap:2px;min-width:0;padding:5px 8px;text-align:left;overflow-wrap:anywhere;background:transparent;color:inherit;border:0;border-radius:4px;font:inherit;font-size:12px;cursor:pointer";
+            button.addEventListener("pointerenter", () => {
+                button.style.background = "var(--panel-hover)";
+            }, { signal });
+            button.addEventListener("pointerleave", () => {
+                button.style.background = "transparent";
+            }, { signal });
             const title = document.createElement("span");
             const details = document.createElement("small");
+            details.style.color = "var(--panel-text-faint)";
+            details.style.fontSize = "11px";
             switch (item.kind) {
                 case "pcb-footprint": {
                     title.textContent = [item.reference || item.id, item.value].filter(Boolean).join(" ");
@@ -738,7 +746,10 @@ export class PcbSelection implements RendererSelection<PcbSelectionItem> {
             }, { signal });
             menu.append(button);
         }
-        document.body.append(menu);
+        // Append inside .ecad-root so the menu inherits the --panel-* theme
+        // tokens; position:fixed still anchors it to the viewport.
+        const root = this.viewer.canvas.closest(".ecad-root") ?? document.body;
+        root.append(menu);
         menu.style.left = Math.max(0, Math.min(event.clientX, this.#window.innerWidth - menu.offsetWidth)) + "px";
         menu.style.top = Math.max(0, Math.min(event.clientY, this.#window.innerHeight - menu.offsetHeight)) + "px";
         menu.querySelector("button")?.focus();
