@@ -418,10 +418,11 @@ export class Project extends EventTarget implements IDisposable {
     }
 
     public get has_3d() {
-        return (
-            this._ov_3d_url !== undefined ||
-            window.design_urls?.glb_url !== undefined
-        );
+        // Only consider 3D available when a real .glb model file has been
+        // extracted. Previously this also returned true whenever
+        // window.design_urls.glb_url was set, which showed an empty 3D tab
+        // even when the ZIP contained no actual 3D model.
+        return this._ov_3d_url !== undefined;
     }
 
     public set ov_3d_url(url: string | undefined) {
