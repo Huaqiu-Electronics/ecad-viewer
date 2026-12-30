@@ -709,6 +709,12 @@ export class ECadViewer extends KCUIElement implements InputContainer {
                     await this.#add_files_to_project(glb_blobs);
                 }
                 if (this.#project.ov_3d_url) {
+                    // A real .glb model was found. Re-render so the TabHeader
+                    // picks up has_3d=true and the 3D tab becomes visible.
+                    // Without this, the tab header was already rendered
+                    // during the SCH/PCB phase and would stay hidden.
+                    console.log("[ECadViewer] 3D model found, refreshing tabs");
+                    await this.update();
                     console.log("[ECadViewer] GLB URL ready, dispatching Online3dViewerUrlReady");
                     window.dispatchEvent(new Online3dViewerUrlReady(this.#project.ov_3d_url));
                 }
@@ -786,7 +792,10 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         }
     }
     get has_3d() {
-        return this.#project.has_boards || this.#project.has_3d;
+        // Show the 3D tab only when a real .glb model has been extracted.
+        // Previously this was `has_boards || has_3d`, which rendered an empty
+        // 3D tab whenever a PCB board existed, even with no 3D model.
+        return this.#project.has_3d;
     }
     get has_pcb() {
         return this.#project.has_boards;
@@ -950,17 +959,17 @@ export class ECadViewer extends KCUIElement implements InputContainer {
             embed_to_tab(this.#board_app, TabKind.pcb);
             if (!this.#project.has_3d) {
                 try {
-                    this.#project
-                        .get_file_text(
-                            this.#project.get_first_page(AssertType.PCB)!
-                                .filename,
-                        )
-                        .then((v) => {
-                            if (v)
-                                window.dispatchEvent(new BoardContentReady(v));
-                        });
+                    const first_pcb = this.#project.get_first_page(AssertType.PCB);
+                    if (first_pcb) {
+                        this.#project
+                            .get_file_text(first_pcb.filename)
+                            .then((v) => {
+                                if (v)
+                                    window.dispatchEvent(new BoardContentReady(v));
+                            });
+                    }
                 } catch (e) {
-                    alert(e);
+                    console.error("[ECadViewer] BoardContentReady dispatch failed:", e);
                 }
             }
         }
