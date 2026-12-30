@@ -684,28 +684,47 @@ function parseZone(
 /**
  * KiCad 10.99/11 replaced a footprint's `(at x y angle)` with a `(transform ...)`
  * block containing `(translate x y)`, `(rotate angle)` and `(scale sx sy)`.
- * Map it onto the same `at` representation used by older board versions.
+ * Map translate/rotate onto the same `at` representation used by older board
+ * versions and keep the independent X/Y scale for the renderer.
+ *
+ * KiCad's parser rejects non-finite or non-positive scales and falls back to 1
+ * (pcb_io_kicad_sexpr_parser.cpp, case T_transform; footprint.cpp::SetTransformScale).
+ * `(transform)` has no `mirror` token: back-side mirroring is baked into child
+ * library-frame coordinates by FOOTPRINT::Flip.
  */
-function parseFootprintTransform(expr: Parseable): I_At {
+function validFootprintScale(v: number | undefined): number {
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 1;
+}
+
+function parseFootprintTransform(expr: Parseable): {
+    at: I_At;
+    scale: { x: number; y: number };
+} {
     const transform = parse_expr(
         expr,
         P.start("transform"),
         P.vec2("translate"),
         P.pair("rotate", T.number),
         P.vec2("scale"),
-        P.pair("mirror", T.string),
     ) as {
         translate?: { x: number; y: number };
         rotate?: number;
+        scale?: { x: number; y: number };
     };
 
     return {
-        position: {
-            x: transform.translate?.x ?? 0,
-            y: transform.translate?.y ?? 0,
+        at: {
+            position: {
+                x: transform.translate?.x ?? 0,
+                y: transform.translate?.y ?? 0,
+            },
+            rotation: transform.rotate ?? 0,
+            unlocked: false,
         },
-        rotation: transform.rotate ?? 0,
-        unlocked: false,
+        scale: {
+            x: validFootprintScale(transform.scale?.x),
+            y: validFootprintScale(transform.scale?.y),
+        },
     };
 }
 
@@ -729,8 +748,10 @@ function parseFootprint(
         P.pair("tstamp", T.string),
         P.item("at", parseAt),
         P.expr("transform", (obj, _name, e) => {
-            obj["at"] = parseFootprintTransform(e as Parseable);
-            return obj["at"];
+            const { at, scale } = parseFootprintTransform(e as Parseable);
+            obj["at"] = at;
+            obj["scale"] = scale;
+            return at;
         }),
         P.pair("uuid", T.string),
         P.pair("descr", T.string),

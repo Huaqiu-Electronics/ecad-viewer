@@ -235,6 +235,8 @@ export interface I_Footprint {
     tedit: string;
     tstamp: string;
     at: I_At;
+    /** Independent X/Y affine scale from KiCad 10.99/11 `(transform (scale sx sy))`. */
+    scale?: { x: number; y: number };
     uuid?: string;
     descr: string;
     tags: string;
