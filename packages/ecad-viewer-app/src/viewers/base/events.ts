@@ -198,22 +198,6 @@ export class PCBViewerLoaded extends CustomEvent<void> {
     }
 }
 
-export class BoardContentReady extends CustomEvent<string> {
-    static readonly type = "pcb:board_content:ready";
-
-    constructor(content: string) {
-        super(BoardContentReady.type, { detail: content });
-    }
-}
-
-export class AdBoardContentReady extends CustomEvent<string> {
-    static readonly type = "ad:board_content:ready";
-
-    constructor(url: string) {
-        super(AdBoardContentReady.type, { detail: url });
-    }
-}
-
 export class LabelClickEvent extends CustomEvent<LabelIndex> {
     static readonly type = "sch:label:click";
 
@@ -259,14 +243,6 @@ export class NetItemSelectEvent extends CustomEvent<NetItemIndex> {
 
     constructor(net: NetItemIndex) {
         super(NetItemSelectEvent.type, { detail: net });
-    }
-}
-
-export class OpenBarrierEvent extends CustomEvent<undefined> {
-    static readonly type = "ecad-viewer:open_barrier";
-
-    constructor() {
-        super(OpenBarrierEvent.type);
     }
 }
 
@@ -412,7 +388,6 @@ export interface KiCanvasEventMap {
     [LabelClickEvent.type]: LabelClickEvent;
     [HierarchicalSheetPinClickEvent.type]: HierarchicalSheetPinClickEvent;
     [NetItemSelectEvent.type]: NetItemSelectEvent;
-    [OpenBarrierEvent.type]: OpenBarrierEvent;
     [ShowBarrierEvent.type]: ShowBarrierEvent;
     [SelectDesignatorEvent.type]: SelectDesignatorEvent;
     [PresetChangeEvent.type]: PresetChangeEvent;
@@ -434,9 +409,7 @@ declare global {
         [LabelClickEvent.type]: LabelClickEvent;
         [HierarchicalSheetPinClickEvent.type]: HierarchicalSheetPinClickEvent;
         [KiCanvasFitterMenuEvent.type]: KiCanvasFitterMenuEvent;
-        [OpenBarrierEvent.type]: OpenBarrierEvent;
         [SelectDesignatorEvent.type]: SelectDesignatorEvent;
-        [BoardContentReady.type]: BoardContentReady;
         [ComponentERCResultEvent.type]: ComponentERCResultEvent;
         [ProjectERCResultEvent.type]: ProjectERCResultEvent;
         [CommentClickEvent.type]: CommentClickEvent;
@@ -453,9 +426,7 @@ declare global {
         [LabelClickEvent.type]: LabelClickEvent;
         [HierarchicalSheetPinClickEvent.type]: HierarchicalSheetPinClickEvent;
         [KiCanvasFitterMenuEvent.type]: KiCanvasFitterMenuEvent;
-        [OpenBarrierEvent.type]: OpenBarrierEvent;
         [SelectDesignatorEvent.type]: SelectDesignatorEvent;
-        [BoardContentReady.type]: BoardContentReady;
         [ComponentERCResultEvent.type]: ComponentERCResultEvent;
         [ProjectERCResultEvent.type]: ProjectERCResultEvent;
         [CommentClickEvent.type]: CommentClickEvent;

@@ -5,7 +5,6 @@ import {
     TabMenuClickEvent,
     TabActivateEvent,
     SheetLoadEvent,
-    OpenBarrierEvent,
 } from "../viewers/base/events";
 import { Sections, TabKind } from "./constraint";
 import type { InputContainer } from "./input_container";
@@ -15,9 +14,6 @@ export interface TabData {
     title: string;
     content: HTMLElement;
 }
-
-export const is_ad = (name: string) =>
-    name.endsWith(".SchDoc") || name.endsWith(".PcbDoc");
 
 export const is_kicad = (name: string) =>
     name.endsWith(".kicad_pcb") ||
@@ -131,20 +127,7 @@ export class TabHeaderElement extends KCUIElement {
         if (!parent) throw new Error("Parent element not found");
 
         const files = await ZipUtils.unzipFile(file);
-        const designFilesToConvert: File[] = [];
-
-        Array.from(files).forEach((file) => {
-            if (is_ad(file.name)) {
-                designFilesToConvert.push(file);
-            }
-        });
-
-        if (designFilesToConvert.length && window.cli_server_addr) {
-            this.dispatchEvent(new OpenBarrierEvent());
-            await this.uploadDesignFiles(designFilesToConvert, input_container);
-        } else {
-            await this.readAndDisplayFiles(files, input_container);
-        }
+        await this.readAndDisplayFiles(files, input_container);
     }
 
     public set input_container(input_container: InputContainer) {
@@ -158,72 +141,19 @@ export class TabHeaderElement extends KCUIElement {
             const files = (e.target as HTMLInputElement).files;
             if (!files) return;
 
-            const designFilesToConvert: File[] = [];
             const zipFiles: File[] = [];
 
             Array.from(files).forEach((file) => {
                 if (file.name.endsWith(".zip")) {
                     zipFiles.push(file);
-                } else if (is_ad(file.name)) {
-                    designFilesToConvert.push(file);
                 }
             });
 
             if (zipFiles.length)
                 return this.load_zip_content(input_container, zipFiles[0]!);
 
-            if (designFilesToConvert.length && window.cli_server_addr) {
-                this.dispatchEvent(new OpenBarrierEvent());
-                await this.uploadDesignFiles(
-                    designFilesToConvert,
-                    input_container,
-                );
-            } else {
-                await this.readAndDisplayFiles(files, input_container);
-            }
+            await this.readAndDisplayFiles(files, input_container);
         });
-    }
-
-    private async uploadDesignFiles(
-        files: File[],
-        input_container: InputContainer,
-    ) {
-        const formData = new FormData();
-        files.forEach((file) => {
-            formData.append("files", file);
-            formData.append("file_names", file.name);
-        });
-
-        if (!window.cli_server_addr)
-            throw new Error("CLI server address not found");
-
-        try {
-            const response = await fetch(window.cli_server_addr, {
-                method: "POST",
-                body: formData,
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const data = await response.json();
-            const parent = input_container.target.parentElement;
-            const ecad_view = this.make_ecad_view();
-
-            data["files"].forEach((url: string) => {
-                ecad_view.appendChild(
-                    html`<ecad-source src="${url}"></ecad-source>`,
-                );
-            });
-
-            if (parent) {
-                parent.removeChild(input_container.target);
-                parent.appendChild(ecad_view);
-            }
-        } catch (error) {
-            console.log(error);
-        }
     }
 
     private readFile(file: File): Promise<{ name: string; content: string }> {

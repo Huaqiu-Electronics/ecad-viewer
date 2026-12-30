@@ -9,7 +9,7 @@ import {
 } from "../base/web-components";
 import { KCUIElement } from "../kc-ui";
 import kc_ui_styles from "../kc-ui/kc-ui.css";
-import { AssertType, Project } from "../kicanvas/project";
+import { Project } from "../kicanvas/project";
 import { type EcadBlob, type EcadSources } from "../kicanvas/services/vfs";
 import { KCBoardAppElement } from "../kicanvas/elements/kc-board/app";
 import { KCSchematicAppElement } from "../kicanvas/elements/kc-schematic/app";
@@ -18,7 +18,6 @@ import { KicadSch } from "../kicad";
 
 import { is_3d_model, is_kicad, TabHeaderElement } from "./tab_header";
 import {
-    BoardContentReady,
     CommentClickEvent,
     ImageExportRequestEvent,
     ImageExportResultEvent,
@@ -26,7 +25,6 @@ import {
     LoadZipErrorEvent,
     Online3dViewerLoaded,
     Online3dViewerUrlReady,
-    OpenBarrierEvent,
     SheetLoadEvent,
     TabActivateEvent,
     TabMenuClickEvent,
@@ -936,13 +934,6 @@ export class ECadViewer extends KCUIElement implements InputContainer {
             }
         });
 
-        this.#tab_header.addEventListener(OpenBarrierEvent.type, (event) => {
-            if (this.#spinner) {
-                this.#spinner.hidden = false;
-                this.#content.hidden = true;
-            }
-        });
-
         const embed_to_tab = (page: HTMLElement, index: TabKind) => {
             this.#tab_contents[index] = page;
             page.classList.add("tab-content");
@@ -957,21 +948,6 @@ export class ECadViewer extends KCUIElement implements InputContainer {
             this.#board_app = html`<kc-board-app>
             </kc-board-app>` as KCBoardAppElement;
             embed_to_tab(this.#board_app, TabKind.pcb);
-            if (!this.#project.has_3d) {
-                try {
-                    const first_pcb = this.#project.get_first_page(AssertType.PCB);
-                    if (first_pcb) {
-                        this.#project
-                            .get_file_text(first_pcb.filename)
-                            .then((v) => {
-                                if (v)
-                                    window.dispatchEvent(new BoardContentReady(v));
-                            });
-                    }
-                } catch (e) {
-                    console.error("[ECadViewer] BoardContentReady dispatch failed:", e);
-                }
-            }
         }
 
         if (this.has_sch) {

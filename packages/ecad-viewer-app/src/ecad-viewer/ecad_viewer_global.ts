@@ -1,4 +1,3 @@
-import { BoardContentReady } from "../viewers/base/events";
 import type { DesignURLs } from "./design_urls";
 
 type PAGES = "sch" | "pcb" | "3d" | "bom" | "full" | "design_block";
@@ -8,7 +7,6 @@ declare global {
     interface Window {
         is_module_lib?: boolean;
         zip_url?: string;
-        cli_server_addr?: string;
         ai_url?: string;
         app?: PAGES;
         default_page?: PAGES;
@@ -23,7 +21,6 @@ const urlParams = new URLSearchParams(window.location.search);
 export const load_ecad_viewer_conf = () => {
     for (const key of [
         "zip-url",
-        "cli-server-addr",
         "ai-url",
         "is-module-lib",
         "app",
@@ -54,47 +51,6 @@ export const load_ecad_viewer_conf = () => {
             console.error(e);
         }
     }
-
-    window.addEventListener(
-        BoardContentReady.type,
-        (event: BoardContentReady) => {
-            if (!window.cli_server_addr) return;
-
-            const postData = {
-                pcb_content: event.detail,
-            };
-
-            const fetchOptions = {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                },
-                body: JSON.stringify(postData),
-            };
-
-            // Make the POST request using fetch
-            fetch(window.cli_server_addr, fetchOptions)
-                .then((response) => {
-                    if (!response.ok) {
-                        throw new Error("Network response was not ok");
-                    }
-                    return response.json();
-                })
-                .then((data) => {
-                    const url = data["url"];
-                    console.log("Response from API:", url);
-                    window.dispatchEvent(
-                        new CustomEvent("3d:url:ready", { detail: url }),
-                    );
-                })
-                .catch((error) => {
-                    console.error(
-                        "There was a problem with the fetch operation:",
-                        error,
-                    );
-                });
-        },
-    );
 };
 
 export const is_showing_design_block = () => window.app === "design_block";
