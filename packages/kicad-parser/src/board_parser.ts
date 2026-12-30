@@ -5,6 +5,7 @@
 */
 
 import * as B from "./proto/board";
+import type { I_At } from "./proto/common";
 import { P, type Parseable, T, parse_expr } from "./sexpr";
 import {
     parseAt,
@@ -680,6 +681,34 @@ function parseZone(
     return { ...zone, net: net.number, net_name: net.name };
 }
 
+/**
+ * KiCad 10.99/11 replaced a footprint's `(at x y angle)` with a `(transform ...)`
+ * block containing `(translate x y)`, `(rotate angle)` and `(scale sx sy)`.
+ * Map it onto the same `at` representation used by older board versions.
+ */
+function parseFootprintTransform(expr: Parseable): I_At {
+    const transform = parse_expr(
+        expr,
+        P.start("transform"),
+        P.vec2("translate"),
+        P.pair("rotate", T.number),
+        P.vec2("scale"),
+        P.pair("mirror", T.string),
+    ) as {
+        translate?: { x: number; y: number };
+        rotate?: number;
+    };
+
+    return {
+        position: {
+            x: transform.translate?.x ?? 0,
+            y: transform.translate?.y ?? 0,
+        },
+        rotation: transform.rotate ?? 0,
+        unlocked: false,
+    };
+}
+
 function parseFootprint(
     expr: Parseable,
     netTable: NetTable,
@@ -699,6 +728,10 @@ function parseFootprint(
         P.pair("tedit", T.string),
         P.pair("tstamp", T.string),
         P.item("at", parseAt),
+        P.expr("transform", (obj, _name, e) => {
+            obj["at"] = parseFootprintTransform(e as Parseable);
+            return obj["at"];
+        }),
         P.pair("uuid", T.string),
         P.pair("descr", T.string),
         P.pair("tags", T.string),
