@@ -78,6 +78,46 @@ describe("tokenizer / listify", () => {
         });
     });
 
+    describe("紧凑写法：atom/数字后紧跟 ( 或 \"（回归：make.py 压缩生成的 LockA.kicad_sch）", () => {
+        it("atom 后紧跟 ( 时不会把 ( 吞进 atom", () => {
+            expect(listify("(kicad_sch(version 20231120))")).toEqual([
+                ["kicad_sch", ["version", 20231120]],
+            ]);
+        });
+
+        it("atom 后紧跟 ( 的嵌套符号仍保持单根单顶层表达式", () => {
+            expect(
+                listify(
+                    '(kicad_sch(version 20231120)(generator "lock")(lib_symbols(symbol "Lock:U1")))',
+                ),
+            ).toEqual([
+                [
+                    "kicad_sch",
+                    ["version", 20231120],
+                    ["generator", "lock"],
+                    ["lib_symbols", ["symbol", "Lock:U1"]],
+                ],
+            ]);
+        });
+
+        it("atom 后紧跟字符串也能正确拆分为两个 token", () => {
+            expect(listify('(generator"lock")')).toEqual([["generator", "lock"]]);
+            expect(listify('(a"b" "c")')).toEqual([["a", "b", "c"]]);
+        });
+
+        it("数字后紧跟 ( 时结束数字并重新处理 (，不再抛 expected numeric", () => {
+            expect(listify("(at 1(2))")).toEqual([["at", 1, [2]]]);
+        });
+
+        it("数字后紧跟字符串时不再抛 expected numeric", () => {
+            expect(listify('(a 1.5"x")')).toEqual([["a", 1.5, "x"]]);
+        });
+
+        it("十六进制数后紧跟 ( 时不再抛 expected hexadecimal", () => {
+            expect(listify("(a 0x10(2))")).toEqual([["a", 16, [2]]]);
+        });
+    });
+
     describe("嵌套与结构", () => {
         it("正确解析多层嵌套列表", () => {
             expect(listify("(a (b (c 1)))")).toEqual([["a", ["b", ["c", 1]]]]);
