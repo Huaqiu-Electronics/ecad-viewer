@@ -1,6 +1,6 @@
 {
     "name": "@huaqiu/kicad-sexpr-parser",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "KiCad sexpr file parser",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
