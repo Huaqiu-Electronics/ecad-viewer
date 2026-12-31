@@ -208,6 +208,17 @@ export class Arc {
 function arc_center_from_three_points(start: Vec2, mid: Vec2, end: Vec2): Vec2 {
     const sqrt_1_2 = Math.SQRT1_2;
     const center = new Vec2(0, 0);
+
+    // Full-circle arcs are stored by KiCad as start == end with mid on the
+    // opposite side of the circle. The center is halfway between mid and
+    // either end point. Handle this before the slope math below, which would
+    // otherwise divide by (slope_b - slope_a) == 0 and produce NaN.
+    if (start.x == end.x && start.y == end.y) {
+        center.x = (start.x + mid.x) / 2.0;
+        center.y = (start.y + mid.y) / 2.0;
+        return center;
+    }
+
     const y_delta_21 = mid.y - start.y;
     let x_delta_21 = mid.x - start.x;
     const y_delta_32 = end.y - mid.y;
@@ -241,7 +252,7 @@ function arc_center_from_three_points(start: Vec2, mid: Vec2, end: Vec2): Vec2 {
         slope_b * new Vec2(0.5 / y_delta_32, 0.5 / x_delta_32).magnitude;
 
     if (slope_a == slope_b) {
-        if (start == end) {
+        if (start.equals(end)) {
             // This is a special case for a 360 degrees arc.  In this case, the center is halfway between
             // the midpoint and either end point
             center.x = (start.x + mid.x) / 2.0;
