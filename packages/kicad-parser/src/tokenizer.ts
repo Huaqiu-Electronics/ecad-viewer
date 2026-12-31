@@ -213,14 +213,13 @@ export function* tokenize(input: string, preserveNetNames = false) {
         } else if (state == State.atom) {
             if (is_atom(c)) {
                 continue;
-            } else if (c === ")" || is_whitespace(c)) {
+            } else {
+                // 遇到 ')'、空白、'('、'"' 等任意非 atom 字符时结束当前 atom，
+                // 再把当前字符交回 State.none 重新处理（i-- 抵消 for 的 i++）。
+                // 否则压缩写法的 (kicad_sch(version ...) 会把 '(' 吞进 atom。
                 yield new Token(Token.ATOM, input.substring(start_idx, i));
                 state = State.none;
-                if (c === ")") {
-                    yield close_token;
-                }
-            } else {
-                continue;
+                i--;
             }
         } else if (state == State.number) {
             if (c === "." || is_digit(c)) {
@@ -249,12 +248,15 @@ export function* tokenize(input: string, preserveNetNames = false) {
                 }
                 continue;
             } else {
-                throw new Error(
-                    `Unexpected character at index ${i}: ${c}, expected numeric.\nContext: ${error_context(
-                        input,
-                        i,
-                    )}`,
+                // 数字后紧跟 '(' 或 '"' 等非 atom 字符：结束当前数字，
+                // 回退一位让 State.none 重新处理该字符，而不是抛 numeric 错误。
+                yield new Token(
+                    Token.NUMBER,
+                    parseFloat(input.substring(start_idx, i)),
                 );
+                state = State.none;
+                i--;
+                continue;
             }
         } else if (state == State.hex) {
             if (
@@ -274,12 +276,12 @@ export function* tokenize(input: string, preserveNetNames = false) {
                 state = State.atom;
                 continue;
             } else {
-                throw new Error(
-                    `Unexpected character at index ${i}: ${c}, expected hexadecimal.\nContext: ${error_context(
-                        input,
-                        i,
-                    )}`,
-                );
+                // 十六进制数后紧跟 '(' 或 '"' 等：同样结束当前数字并重新处理该字符。
+                const hexstr = input.substring(start_idx, i).replace("_", "");
+                yield new Token(Token.NUMBER, Number.parseInt(hexstr, 16));
+                state = State.none;
+                i--;
+                continue;
             }
         } else if (state == State.string) {
             if (!escaping && c === '"') {
