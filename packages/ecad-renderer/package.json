@@ -1,6 +1,6 @@
 {
     "name": "@huaqiu/ecad-renderer",
-    "version": "0.4.3",
+    "version": "1.0.1",
     "description": "Reusable KiCad POD renderer extracted from ECAD Viewer",
     "type": "module",
     "main": "./dist/index.js",
