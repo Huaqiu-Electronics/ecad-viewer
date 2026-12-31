@@ -3,7 +3,7 @@ import { BoardParser } from "../src/board_parser";
 const parser = new BoardParser();
 
 describe("KiCad 10.99/11 footprint transform", () => {
-    it("maps (transform (translate ...) (rotate ...)) onto footprint.at", () => {
+    it("maps (transform (translate ...) (rotate ...) (scale ...)) onto at and scale", () => {
         const board = parser.parse(`(kicad_pcb
             (version 20261031)
             (generator "pcbnew")
@@ -26,13 +26,20 @@ describe("KiCad 10.99/11 footprint transform", () => {
                     (layers "F.Cu" "F.Mask" "F.Paste")
                 )
             )
-            (footprint "Fiducial_1mm_mask2mm"
+            (footprint "PinHeader_1x02_P2.54mm_Vertical"
                 (layer "B.Cu")
                 (transform
-                    (translate 100 7.5)
-                    (rotate 90)
+                    (translate 70 30)
+                    (rotate -90)
                     (scale 1 1)
-                    (mirror x)
+                )
+                (property "Reference" "U2"
+                    (at 0 2.38 90)
+                    (layer "B.SilkS")
+                    (effects
+                        (font (size 1 1) (thickness 0.15))
+                        (justify mirror)
+                    )
                 )
             )
         )`);
@@ -43,6 +50,7 @@ describe("KiCad 10.99/11 footprint transform", () => {
             rotation: 0,
             unlocked: false,
         });
+        expect(board.footprints[0]?.scale).toEqual({ x: 1, y: 1 });
         expect(board.footprints[0]?.pads[0]?.at?.position).toEqual({
             x: -4,
             y: -2.25,
@@ -52,10 +60,54 @@ describe("KiCad 10.99/11 footprint transform", () => {
             y: -4.25,
         });
         expect(board.footprints[1]?.at).toEqual({
-            position: { x: 100, y: 7.5 },
+            position: { x: 70, y: 30 },
+            rotation: -90,
+            unlocked: false,
+        });
+        expect(board.footprints[1]?.scale).toEqual({ x: 1, y: 1 });
+        expect(board.footprints[1]?.properties_kicad_8[0]?.effects.justify.mirror).toBe(true);
+    });
+
+    it("preserves independent non-uniform X/Y scale", () => {
+        const board = parser.parse(`(kicad_pcb
+            (version 20261217)
+            (generator "pcbnew")
+            (generator_version "11.0")
+            (footprint "Logo:Asymmetric"
+                (layer "F.Cu")
+                (transform
+                    (translate 126.619 60.706)
+                    (rotate 90)
+                    (scale 2 0.5)
+                )
+                (pad "1" smd rect
+                    (at 1 2 90)
+                    (size 2 1)
+                )
+            )
+        )`);
+
+        expect(board.footprints[0]?.at).toEqual({
+            position: { x: 126.619, y: 60.706 },
             rotation: 90,
             unlocked: false,
         });
+        expect(board.footprints[0]?.scale).toEqual({ x: 2, y: 0.5 });
+        // Child coordinates stay in the library frame.
+        expect(board.footprints[0]?.pads[0]?.at?.position).toEqual({ x: 1, y: 2 });
+        expect(board.footprints[0]?.pads[0]?.size).toEqual({ x: 2, y: 1 });
+    });
+
+    it("falls back to unit scale for zero, negative or non-finite values", () => {
+        const board = parser.parse(`(kicad_pcb
+            (version 20261217)
+            (footprint "BadScale"
+                (layer "F.Cu")
+                (transform (scale 0 -2))
+            )
+        )`);
+
+        expect(board.footprints[0]?.scale).toEqual({ x: 1, y: 1 });
     });
 
     it("still accepts legacy footprint (at x y angle)", () => {
@@ -72,9 +124,10 @@ describe("KiCad 10.99/11 footprint transform", () => {
             rotation: 90,
             unlocked: false,
         });
+        expect(board.footprints[0]?.scale).toBeUndefined();
     });
 
-    it("defaults missing transform fields to origin and zero rotation", () => {
+    it("defaults missing transform fields to origin, zero rotation and unit scale", () => {
         const board = parser.parse(`(kicad_pcb
             (version 20261031)
             (footprint "Empty"
@@ -88,5 +141,6 @@ describe("KiCad 10.99/11 footprint transform", () => {
             rotation: 0,
             unlocked: false,
         });
+        expect(board.footprints[0]?.scale).toEqual({ x: 1, y: 1 });
     });
 });

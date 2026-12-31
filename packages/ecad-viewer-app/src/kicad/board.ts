@@ -17,6 +17,7 @@ import {
     expand_text_vars,
 } from "./common";
 import { boardProto as B } from "kicad-parser";
+import { applyFootprintScale } from "./footprint-transform";
 
 import type { BoardNodeType } from "./board_node_type";
 export interface BoardNode {
@@ -838,6 +839,8 @@ type FootprintDrawings = FpLine | FpCircle | FpArc | FpPoly | FpRect;
 export class Footprint implements BoardNode {
     typeId: BoardNodeType = "Footprint";
     at: At;
+    /** Independent X/Y affine scale from KiCad 10.99/11 `(transform (scale sx sy))`. */
+    scale: { x: number; y: number } = { x: 1, y: 1 };
     reference: string = "";
     value: string = "";
     library_link: string;
@@ -910,6 +913,8 @@ export class Footprint implements BoardNode {
         this.tedit = data.tedit;
         this.tstamp = data.tstamp ?? "";
         this.at = new At(data.at);
+        const normalized = applyFootprintScale(data);
+        this.scale = normalized.scale ?? { x: 1, y: 1 };
         this.uuid = data.uuid;
         this.descr = data.descr;
         this.tags = data.tags;
@@ -929,8 +934,8 @@ export class Footprint implements BoardNode {
         this.properties = data.properties || {};
 
         this.drawings = [];
-        if (data.drawings) {
-            for (const d of data.drawings) {
+        if (normalized.drawings) {
+            for (const d of normalized.drawings) {
                 if ("center" in d) {
                     this.drawings.push(
                         new FpCircle(d as B.I_Circle, this),
@@ -953,12 +958,12 @@ export class Footprint implements BoardNode {
             }
         }
 
-        this.fp_texts = data.fp_texts?.map((t) => new FpText(t, this)) ?? [];
-        this.zones = data.zones?.map((z) => new Zone(z, this)) ?? [];
+        this.fp_texts = normalized.fp_texts?.map((t) => new FpText(t, this)) ?? [];
+        this.zones = normalized.zones?.map((z) => new Zone(z, this)) ?? [];
         this.models = data.models?.map((m) => new Model(m)) ?? [];
-        this.pads = data.pads?.map((p) => new Pad(p, this)) ?? [];
+        this.pads = normalized.pads?.map((p) => new Pad(p, this)) ?? [];
         this.properties_kicad_8 =
-            data.properties_kicad_8?.map(
+            normalized.properties_kicad_8?.map(
                 (p) => new Property_Kicad_8(p, this),
             ) ?? [];
 
